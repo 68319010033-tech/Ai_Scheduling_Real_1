@@ -9,11 +9,12 @@ import {
   Circle,
   Download,
   Eye,
+  FileArchive,
   FileJson,
   FileSpreadsheet,
+  FileText,
   Sparkles,
   Trash2,
-  Upload,
   X,
 } from 'lucide-vue-next'
 import SavedLibraryBar from '../components/SavedLibraryBar.vue'
@@ -277,8 +278,8 @@ onMounted(() => {
           <button type="button" class="btn-ghost justify-start text-xs" @click="backupInputRef?.click()">
             <FileJson class="size-4" />{{ tr('กู้คืนจาก JSON', 'Restore JSON') }}
           </button>
-          <button type="button" class="btn-ghost justify-start text-xs text-red-700 hover:bg-red-50" @click="handleClearAll">
-            <Trash2 class="size-4" />{{ tr('ล้างทั้งหมด', 'Clear all') }}
+          <button type="button" class="btn-ghost danger-btn justify-start text-xs text-red-700" @click="handleClearAll">
+            <Trash2 class="trash-icon size-4" />{{ tr('ล้างทั้งหมด', 'Clear all') }}
           </button>
         </div>
       </details>
@@ -293,7 +294,7 @@ onMounted(() => {
         </p>
       </div>
       <div class="mt-1.5 h-2.5 overflow-hidden rounded-full bg-slate-200" role="progressbar" aria-valuemin="0" :aria-valuemax="TABLE_SCHEMAS.length" :aria-valuenow="dataset.loadedCount" :aria-label="tr('ตารางที่นำเข้าแล้ว', 'Imported tables')">
-        <div class="h-full bg-primary-700" :style="{ width: `${(dataset.loadedCount / TABLE_SCHEMAS.length) * 100}%` }"></div>
+        <div class="h-full bg-primary-700 transition-all duration-500" :style="{ width: `${(dataset.loadedCount / TABLE_SCHEMAS.length) * 100}%` }"></div>
       </div>
     </div>
 
@@ -336,8 +337,8 @@ onMounted(() => {
 
     <!-- จุดวางไฟล์ -->
     <section
-      class="cursor-pointer rounded-2xl border-2 border-dashed border-primary-700 text-center transition-colors"
-      :class="[isDragging ? 'bg-emerald-50' : 'bg-white', dataset.hasAnyData ? 'p-5' : 'px-5 py-16']"
+      class="dropzone cursor-pointer rounded-2xl border-2 border-dashed border-primary-700 text-center transition"
+      :class="[isDragging ? 'is-dragging bg-emerald-50' : 'bg-white', dataset.hasAnyData ? 'p-5' : 'px-5 py-16']"
       role="button"
       tabindex="0"
       @click="fileInputRef?.click()"
@@ -347,7 +348,12 @@ onMounted(() => {
       @dragleave.prevent="isDragging = false"
       @drop.prevent="onDrop"
     >
-      <Upload class="mx-auto size-8 text-primary-700" />
+      <div class="file-fan" aria-hidden="true">
+        <div class="file-card file-left"><FileSpreadsheet class="size-6" /><span>XLSX</span></div>
+        <div class="file-card file-mid"><FileText class="size-6" /><span>CSV</span></div>
+        <div class="file-card file-right"><FileArchive class="size-6" /><span>ZIP</span></div>
+        <CheckCircle2 v-if="dataset.allTablesLoaded" class="fan-check size-6" />
+      </div>
       <h2 class="mt-2 text-lg font-bold" aria-live="polite">
         {{ ingesting ? tr('กำลังอ่านไฟล์...', 'Reading files...') : dataset.allTablesLoaded ? tr('ครบแล้ว วางไฟล์ใหม่เพื่ออัปเดตได้', 'All set. Drop new files to update.') : dataset.hasAnyData ? tr('วางไฟล์ที่เหลือตรงนี้', 'Drop the remaining files here') : tr('ลากไฟล์ทั้งหมดมาวางตรงนี้', 'Drop all your files here') }}
       </h2>
@@ -382,7 +388,7 @@ onMounted(() => {
     </template>
 
     <!-- รายการตาราง: ที่ยังขาดอยู่บนสุด -->
-    <ul v-else class="divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white">
+    <TransitionGroup v-else tag="ul" name="row" class="relative divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white">
       <li
         v-for="schema in sortedSchemas"
         :key="schema.key"
@@ -412,8 +418,8 @@ onMounted(() => {
               <button type="button" class="btn-ghost justify-start text-xs" @click="triggerReplaceTable(schema.key)">
                 <FileSpreadsheet class="size-4" />{{ tr('เปลี่ยนไฟล์', 'Replace') }}
               </button>
-              <button type="button" class="btn-ghost justify-start text-xs text-red-700 hover:bg-red-50" @click="handleRemoveTable(schema.key)">
-                <Trash2 class="size-4" />{{ tr('นำออก', 'Remove') }}
+              <button type="button" class="btn-ghost danger-btn justify-start text-xs text-red-700" @click="handleRemoveTable(schema.key)">
+                <Trash2 class="trash-icon size-4" />{{ tr('นำออก', 'Remove') }}
               </button>
             </div>
           </details>
@@ -422,7 +428,7 @@ onMounted(() => {
           <FileSpreadsheet class="size-4" />{{ tr('เลือกไฟล์', 'Select file') }}
         </button>
       </li>
-    </ul>
+    </TransitionGroup>
 
     <input ref="fileInputRef" type="file" multiple accept=".xlsx,.xls,.csv,.zip" class="hidden" @change="onFileChange" />
     <input ref="replaceInputRef" type="file" accept=".xlsx,.xls,.csv" class="hidden" @change="onReplaceFileChange" />
@@ -492,3 +498,44 @@ onMounted(() => {
     <ActionModal ref="modalRef" />
   </div>
 </template>
+
+<style scoped>
+.dropzone:hover { transform: translateY(-2px); box-shadow: 0 8px 20px rgb(4 120 87 / 0.12); }
+.dropzone.is-dragging { transform: scale(1.02); }
+.file-fan { position: relative; width: 9rem; height: 4.5rem; margin: 0 auto; }
+.file-card {
+  position: absolute; left: 50%; top: 0.25rem; width: 3rem; height: 3.75rem; margin-left: -1.5rem;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  border: 1px solid #a7f3d0; border-radius: 0.5rem; background: #ecfdf5; color: #047857;
+  font-size: 10px; font-weight: 700; box-shadow: 0 2px 6px rgb(6 78 59 / 0.12);
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.file-left { transform: translateX(-1.5rem) rotate(-10deg); }
+.file-mid { z-index: 1; background: #fff; }
+.file-right { transform: translateX(1.5rem) rotate(10deg); }
+.dropzone:hover .file-left, .dropzone.is-dragging .file-left { transform: translateX(-2.75rem) rotate(-18deg); }
+.dropzone:hover .file-mid, .dropzone.is-dragging .file-mid { transform: translateY(-0.4rem); }
+.dropzone:hover .file-right, .dropzone.is-dragging .file-right { transform: translateX(2.75rem) rotate(18deg); }
+.fan-check { position: absolute; z-index: 2; right: 2.25rem; bottom: 0; border-radius: 9999px; background: #fff; color: #047857; animation: pop 0.3s ease-out; }
+
+.danger-btn { transition: background-color 0.2s, color 0.2s, transform 0.1s; }
+.danger-btn:hover,
+.danger-btn:focus-visible { background-color: #dc2626; color: #fff; }
+.danger-btn:active { transform: scale(0.95); }
+.danger-btn:hover .trash-icon,
+.danger-btn:focus-visible .trash-icon { animation: shake 0.4s ease-in-out 2; }
+
+details[open] > div { animation: pop 0.15s ease-out; }
+
+.row-move,
+.row-enter-active { transition: transform 0.4s ease, opacity 0.4s ease; }
+.row-enter-from { opacity: 0; transform: translateX(-12px); }
+
+@keyframes shake { 25% { transform: rotate(-15deg); } 75% { transform: rotate(15deg); } }
+@keyframes pop { from { opacity: 0; transform: translateY(-4px) scale(0.96); } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  .dropzone:hover, .dropzone.is-dragging { transform: none; }
+}
+</style>
