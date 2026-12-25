@@ -1,2 +1,1 @@
-# Pure Python stdlib solver (zero required pip packages; fast on Render 0.1 vCPU!)
-# Optional: ortools>=9.10 (auto-detected if installed on Python 3.10-3.13)
+ortools>=9.11,<10.0
