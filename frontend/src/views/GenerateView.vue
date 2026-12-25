@@ -30,6 +30,7 @@ import {
 } from 'lucide-vue-next'
 import WorkflowHeader from '../components/WorkflowHeader.vue'
 import { buildSchedulingContext, runProactiveDiagnostics } from '../lib/diagnostics'
+import { formatAgentTraceStep } from '../lib/formatAgentTrace'
 import { tr } from '../lib/preferences'
 import { CANONICAL_DAYS, HARD_RULES, SOFT_RULES } from '../lib/schema'
 import { useDatasetStore } from '../stores/dataset'
@@ -125,6 +126,11 @@ const draftCheck = computed(() => {
     schedule.softConfig,
   )
   return res.customBadges.__draft__ || null
+})
+
+const formattedAgentTrace = computed(() => {
+  const raw = schedule.agentTrace?.length ? schedule.agentTrace : schedule.activeSchedule?.agentTrace || []
+  return raw.map((step, idx) => formatAgentTraceStep(step, idx))
 })
 
 function handleAddCustomConstraint() {
@@ -529,28 +535,52 @@ onMounted(() => {
             </div>
           </div>
 
-          <!-- Agent Reasoning Trace (agentTrace) -->
+          <!-- Agent Reasoning Trace (Human-readable summary) -->
           <div
-            v-if="(schedule.agentTrace?.length || schedule.activeSchedule?.agentTrace?.length) > 0"
-            class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs space-y-1.5"
+            v-if="formattedAgentTrace.length > 0"
+            class="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs"
           >
             <div class="flex items-center gap-1.5 font-bold text-primary-900">
-              <Bot class="size-4 text-primary-700" />
-              <span>{{ tr('ลำดับการตัดสินใจของตัวจัดตาราง (Agent Trace)', 'Solver Reasoning Trace (agentTrace)') }}</span>
+              <Bot class="size-4 text-primary-700" aria-hidden="true" />
+              <span>{{ tr('ขั้นตอนการทำงานของ AI จัดตาราง', 'How the AI Built Your Timetable') }}</span>
             </div>
-            <ol class="space-y-1">
+            <ol class="space-y-1.5">
               <li
-                v-for="(step, idx) in schedule.agentTrace.length ? schedule.agentTrace : schedule.activeSchedule.agentTrace"
+                v-for="(step, idx) in formattedAgentTrace"
                 :key="idx"
-                class="flex flex-wrap items-baseline gap-2 text-slate-700"
+                class="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-slate-700"
               >
-                <span class="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-primary-700">
-                  {{ step.phase || `step-${idx + 1}` }}
+                <div class="min-w-0 flex-1 space-y-0.5">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-bold text-primary-800">
+                      {{ step.stepLabel }}
+                    </span>
+                    <span v-if="step.title" class="font-semibold text-slate-900">
+                      {{ step.title }}
+                    </span>
+                    <span
+                      v-if="step.statusLabel"
+                      class="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                      :class="
+                        step.statusTone === 'emerald'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : step.statusTone === 'amber'
+                            ? 'bg-amber-100 text-amber-800'
+                            : step.statusTone === 'red'
+                              ? 'bg-red-100 text-red-800'
+                              : 'bg-slate-100 text-slate-700'
+                      "
+                    >
+                      {{ step.statusLabel }}
+                    </span>
+                  </div>
+                  <p v-if="step.description" class="text-slate-600">
+                    {{ step.description }}
+                  </p>
+                </div>
+                <span v-if="step.durationLabel" class="shrink-0 font-mono text-[11px] text-slate-500 tabular-nums">
+                  {{ step.durationLabel }}
                 </span>
-                <span v-if="step.elapsedMs !== undefined" class="font-mono text-[10px] text-slate-500">
-                  {{ step.elapsedMs }}ms
-                </span>
-                <span>{{ tr(step.actionTh || step.message || JSON.stringify(step), step.actionEn || step.message || JSON.stringify(step)) }}</span>
               </li>
             </ol>
           </div>
