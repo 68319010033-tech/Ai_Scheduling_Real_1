@@ -52,9 +52,10 @@ export const useScheduleStore = defineStore('schedule', () => {
   const auth = useAuth()
   const dataset = useDatasetStore()
 
+  const FIXED_STRATEGY = 'agentic'
   const seedMode = ref('fixed') // 'fixed' | 'roll' | 'random'
   const seedValue = ref(2026)
-  const strategy = ref('agentic') // 'agentic' | 'csp' | 'greedy'
+  const strategy = ref(FIXED_STRATEGY) // Forced Agentic AI solver
   const timeLimitSec = ref(15)
   const softConfig = ref(createDefaultSoftConfig())
   const customConstraints = ref([])
@@ -104,7 +105,7 @@ export const useScheduleStore = defineStore('schedule', () => {
     if (cfg) {
       seedMode.value = cfg.seedMode || 'fixed'
       seedValue.value = Number(cfg.seedValue) || 2026
-      strategy.value = cfg.strategy || 'agentic'
+      strategy.value = FIXED_STRATEGY
       timeLimitSec.value = Number(cfg.timeLimitSec) || 15
       softConfig.value = { ...createDefaultSoftConfig(), ...(cfg.softConfig || {}) }
       customConstraints.value = Array.isArray(cfg.customConstraints) ? cfg.customConstraints : []
@@ -129,7 +130,7 @@ export const useScheduleStore = defineStore('schedule', () => {
         JSON.stringify({
           seedMode: seedMode.value,
           seedValue: seedValue.value,
-          strategy: strategy.value,
+          strategy: FIXED_STRATEGY,
           timeLimitSec: timeLimitSec.value,
           softConfig: softConfig.value,
           customConstraints: customConstraints.value,
@@ -285,8 +286,8 @@ export const useScheduleStore = defineStore('schedule', () => {
         if (remoteDatasetId) {
           currentStep.value = 2
           pushActivity(
-            `ส่งงานจัดตารางให้ Python AI Solver (/api/jobs • กลยุทธ์ ${strategy.value})...`,
-            `Enqueueing Python AI Solver (/api/jobs • strategy=${strategy.value})...`,
+            'ส่งงานจัดตารางให้ Python AI Solver (/api/jobs • Agentic AI)...',
+            'Enqueueing Python AI Solver (/api/jobs • strategy=agentic)...',
           )
           const idempotencyKey = createUuid()
           const jobRes = await apiRequest('/jobs', {
@@ -294,10 +295,10 @@ export const useScheduleStore = defineStore('schedule', () => {
             headers: { 'Idempotency-Key': idempotencyKey },
             body: {
               datasetId: remoteDatasetId,
-              strategy: strategy.value,
+              strategy: FIXED_STRATEGY,
               seed: Number(seedValue.value) || 2026,
               timeLimitSec: Number(timeLimitSec.value) || 15,
-              scheduleName: `${dataset.datasetName || dataset.workspaceLabel} (${strategy.value})`,
+              scheduleName: `${dataset.datasetName || dataset.workspaceLabel} (${FIXED_STRATEGY})`,
             },
             timeoutMs: 15000,
           })
@@ -361,7 +362,7 @@ export const useScheduleStore = defineStore('schedule', () => {
                   datasetId: remoteDatasetId,
                   datasetVersion: dataset.backendDatasetVersion || dataset.datasetVersion,
                   status: sched?.solverStatus || (audit.valid ? (audit.totalSoftPenalty === 0 ? 'OPTIMAL' : 'FEASIBLE') : 'PARTIAL'),
-                  strategy: strategy.value,
+                  strategy: FIXED_STRATEGY,
                   seed: Number(seedValue.value) || 2026,
                   engine: 'backend',
                   createdAt: sched?.createdAt || new Date().toISOString(),
@@ -431,12 +432,12 @@ export const useScheduleStore = defineStore('schedule', () => {
       )
     }
 
-    // Fast Browser Fallback Solver (H1-H12 + S1-S3 + Custom Constraints + Strategy)
+    // Fast Browser Fallback Solver (H1-H12 + S1-S3 + Custom Constraints • Forced Agentic AI)
     const res = await runLocalScheduleSolver({
       tables: dataset.tables,
       customConstraints: customConstraints.value,
       softConfig: softConfig.value,
-      strategy: strategy.value,
+      strategy: FIXED_STRATEGY,
       seed: Number(seedValue.value) || 2026,
       timeBudgetMs: Math.max(3000, (Number(timeLimitSec.value) || 15) * 1000),
       shouldCancel: () => cancelRequested,
@@ -472,7 +473,7 @@ export const useScheduleStore = defineStore('schedule', () => {
       datasetId: dataset.datasetId || 'local',
       datasetVersion: dataset.datasetVersion,
       status: res.status,
-      strategy: strategy.value,
+      strategy: FIXED_STRATEGY,
       seed: Number(seedValue.value) || 2026,
       engine: 'browser',
       createdAt: new Date().toISOString(),
