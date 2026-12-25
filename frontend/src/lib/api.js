@@ -118,9 +118,9 @@ export async function apiRequest(path, options = {}) {
 export async function checkBackendHealth() {
   const start = performance.now()
   try {
-    const res = await apiRequest('/health', { retryOnAuth: false, timeoutMs: 2500 })
+    const res = await apiRequest('/health', { retryOnAuth: false, timeoutMs: 3500 })
     const latencyMs = Math.round(performance.now() - start)
-    if (res && (res.ok || res.status === 'ok')) {
+    if (res && (res.status === 'ok' || res.ok)) {
       return {
         status: 'ready',
         latencyMs,
@@ -137,22 +137,26 @@ export async function checkBackendHealth() {
 
 export async function fetchAuthConfig() {
   try {
-    const res = await apiRequest('/auth/config', { retryOnAuth: false, timeoutMs: 2500 })
+    const res = await apiRequest('/auth/config', { retryOnAuth: false, timeoutMs: 5000 })
     const methods = res?.authMethods || {}
     return {
       online: true,
+      emailPasswordEnabled: methods.emailPassword !== false,
       selfRegister: methods.emailPassword !== false && res?.selfRegister !== false,
       googleEnabled: Boolean(methods.googleSignIn ?? res?.googleEnabled),
       googleClientId: String(res?.googleClientId || ''),
       passwordResetEnabled: Boolean(methods.passwordReset ?? res?.passwordResetEnabled),
+      errorCode: null,
     }
-  } catch {
+  } catch (err) {
     return {
       online: false,
-      selfRegister: true,
+      emailPasswordEnabled: false,
+      selfRegister: false,
       googleEnabled: false,
       googleClientId: '',
-      passwordResetEnabled: true, // Allow testing OTP UI cleanly in standalone frontend mode
+      passwordResetEnabled: false,
+      errorCode: err?.code || 'NETWORK_UNAVAILABLE',
     }
   }
 }

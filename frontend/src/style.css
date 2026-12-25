@@ -7,7 +7,18 @@
   --color-primary-100: #d1fae5;
   --color-primary-600: #059669;
   --color-primary-700: #047857;
+  --color-primary-800: #065f46;
   --color-primary-900: #064e3b;
+}
+
+::selection {
+  background: #a7f3d0;
+  color: #064e3b;
+}
+
+:root[data-theme="dark"] ::selection {
+  background: #065f46;
+  color: #ecfdf5;
 }
 
 body {
@@ -46,7 +57,7 @@ input[type="password"]::-ms-clear {
 }
 
 .btn {
-  @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-primary-700 px-4 py-2.5 font-semibold text-white hover:bg-primary-600 disabled:cursor-not-allowed disabled:opacity-40;
+  @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-primary-700 px-4 py-2.5 font-semibold text-white hover:bg-primary-800 disabled:cursor-not-allowed disabled:opacity-45;
 }
 
 .btn-ghost {
@@ -278,12 +289,12 @@ input[type="password"]::-ms-clear {
 }
 
 :root[data-theme="dark"] .btn {
-  background-color: #059669;
+  background-color: #047857;
   color: #ffffff;
 }
 
 :root[data-theme="dark"] .btn:hover:not(:disabled) {
-  background-color: #10b981;
+  background-color: #065f46;
 }
 
 :root[data-theme="dark"] .btn-ghost {
@@ -306,13 +317,14 @@ input[type="password"]::-ms-clear {
   background-color: #ecfdf5 !important;
 }
 
-:root[data-theme="dark"] input:not([type="checkbox"]):not([type="file"]),
+:root[data-theme="dark"] input:not([type="checkbox"]):not([type="file"]):not(.auth-field),
 :root[data-theme="dark"] select,
 :root[data-theme="dark"] textarea,
 :root[data-theme="dark"] .auth-input {
   background-color: #0f1a17;
-  border-color: #334d46;
+  border-color: #557a70;
   color: #f1f5f9;
+  caret-color: #34d399;
 }
 
 :root[data-theme="dark"] input::placeholder,
