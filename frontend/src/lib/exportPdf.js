@@ -156,19 +156,19 @@ export function renderFormalSheetHtml({
       ${entitySub ? `<div style="font-size:${compact ? '8.5px' : '10.5px'};color:#333;">${escapeHtml(entitySub)}</div>` : ''}
     </div>
     ${summaryHtml}
-    <table style="width:100%;table-layout:fixed;border-collapse:collapse;">
+    <table style="width:100%;table-layout:fixed;border-collapse:collapse;overflow:hidden;">
       <thead>
         <tr style="background:#f1f5f9;">
-          <th style="border:1px solid #111;padding:3px;width:64px;font-size:${compact ? '9px' : '10.5px'};">วัน/คาบ</th>
+          <th style="border:1px solid #111;padding:2px;width:54px;font-size:${compact ? '8px' : '9.5px'};">วัน/คาบ</th>
           ${morningPeriods
             .map(
-              (p) => `<th style="border:1px solid #111;padding:2px;font-size:${compact ? '8.5px' : '10px'};">คาบ ${p}<div style="font-weight:400;font-size:${compact ? '7.5px' : '9px'};">${escapeHtml(getTime(p))}</div></th>`,
+              (p) => `<th style="border:1px solid #111;padding:1.5px;font-size:${compact ? '7.5px' : '9px'};">คาบ ${p}<div style="font-weight:400;font-size:${compact ? '6.5px' : '8px'};">${escapeHtml(getTime(p))}</div></th>`,
             )
             .join('')}
-          <th style="border:1px solid #111;padding:2px;width:26px;font-size:${compact ? '8px' : '9px'};">พัก</th>
+          <th style="border:1px solid #111;padding:1.5px;width:22px;font-size:${compact ? '7px' : '8.5px'};">พัก</th>
           ${afternoonPeriods
             .map(
-              (p) => `<th style="border:1px solid #111;padding:2px;font-size:${compact ? '8.5px' : '10px'};">คาบ ${p}<div style="font-weight:400;font-size:${compact ? '7.5px' : '9px'};">${escapeHtml(getTime(p))}</div></th>`,
+              (p) => `<th style="border:1px solid #111;padding:1.5px;font-size:${compact ? '7.5px' : '9px'};">คาบ ${p}<div style="font-weight:400;font-size:${compact ? '6.5px' : '8px'};">${escapeHtml(getTime(p))}</div></th>`,
             )
             .join('')}
         </tr>
@@ -235,7 +235,8 @@ export async function exportTimetablePdfDirect({
       pageEl.style.boxSizing = 'border-box'
       pageEl.style.width = isPortrait ? '794px' : '1123px'
       pageEl.style.minHeight = isPortrait ? '1123px' : '794px'
-      pageEl.style.padding = isPortrait ? '24px 26px' : '26px 32px'
+      pageEl.style.padding = isPortrait ? '22px 24px' : '24px 28px'
+      pageEl.style.overflow = 'hidden'
       pageEl.style.display = 'flex'
       pageEl.style.flexDirection = 'column'
       pageEl.style.justifyContent = chunk.length === 2 ? 'space-between' : 'flex-start'
@@ -263,13 +264,16 @@ export async function exportTimetablePdfDirect({
       const imgData = await toPng(pageEl, {
         backgroundColor: '#ffffff',
         pixelRatio: 2,
+        width: pageEl.offsetWidth,
+        height: pageEl.offsetHeight,
         cacheBust: true,
       })
 
       if (pageIdx > 0) pdf.addPage('a4', isPortrait ? 'portrait' : 'landscape')
       const pageW = pdf.internal.pageSize.getWidth()
       const pageH = pdf.internal.pageSize.getHeight()
-      pdf.addImage(imgData, 'PNG', 0, 0, pageW, pageH)
+      const renderH = Math.min(pageH, (pageEl.offsetHeight / pageEl.offsetWidth) * pageW)
+      pdf.addImage(imgData, 'PNG', 0, 0, pageW, renderH)
     }
 
     pdf.save(filename)

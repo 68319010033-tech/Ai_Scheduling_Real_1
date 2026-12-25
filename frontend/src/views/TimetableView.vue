@@ -362,12 +362,52 @@ async function downloadGridPng() {
   movingEntry.value = null
   capturingPng.value = true
   await nextTick()
+
+  let stage = null
   try {
-    const dataUrl = await toPng(gridCaptureRef.value, {
+    const tableEl = gridCaptureRef.value.querySelector('table')
+    if (!tableEl) throw new Error('Timetable table not found')
+
+    // Outer off-screen wrapper keeps the DOM hidden; inner captureBox has static 0,0 layout
+    // so html-to-image SVG foreignObject renders the full 12-period table cleanly (never offset!)
+    stage = document.createElement('div')
+    stage.style.position = 'fixed'
+    stage.style.left = '-99999px'
+    stage.style.top = '0'
+    stage.style.zIndex = '-1'
+    stage.style.pointerEvents = 'none'
+
+    const captureBox = document.createElement('div')
+    captureBox.className = 'capturing-png paper-surface'
+    captureBox.style.background = '#ffffff'
+    captureBox.style.color = '#111111'
+    captureBox.style.padding = '16px'
+    captureBox.style.boxSizing = 'border-box'
+    captureBox.style.overflow = 'visible'
+
+    const clonedTable = tableEl.cloneNode(true)
+    const captureWidth = Math.max(1220, tableEl.scrollWidth || 1220)
+    clonedTable.style.width = `${captureWidth}px`
+    clonedTable.style.minWidth = `${captureWidth}px`
+    clonedTable.style.maxWidth = `${captureWidth}px`
+    clonedTable.style.margin = '0'
+    captureBox.style.width = `${captureWidth + 32}px`
+    captureBox.appendChild(clonedTable)
+    stage.appendChild(captureBox)
+    document.body.appendChild(stage)
+
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+
+    const width = captureBox.offsetWidth
+    const height = captureBox.offsetHeight
+    const dataUrl = await toPng(captureBox, {
       backgroundColor: '#ffffff',
       pixelRatio: 2,
+      width,
+      height,
       cacheBust: true,
     })
+
     const a = document.createElement('a')
     a.href = dataUrl
     a.download = `timetable-${viewMode.value}-${selectedEntityId.value || 'view'}-${displayMode.value}.png`
@@ -384,6 +424,7 @@ async function downloadGridPng() {
       text: tr('ไม่สามารถสร้างไฟล์ภาพ PNG ได้ กรุณาลองใหม่อีกครั้ง', 'Unable to capture PNG image.'),
     }
   } finally {
+    if (stage?.parentNode) stage.parentNode.removeChild(stage)
     capturingPng.value = false
   }
 }

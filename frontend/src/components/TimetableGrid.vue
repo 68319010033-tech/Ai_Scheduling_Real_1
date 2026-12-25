@@ -341,8 +341,7 @@ onBeforeUnmount(() => {
   <div
     class="overflow-x-auto"
     :class="{
-      'timetable-formal paper-surface': displayMode === 'formal' || capturingPng,
-      'capturing-png p-3': capturingPng,
+      'timetable-formal paper-surface': displayMode === 'formal',
       'select-none': isPointerDragging,
     }"
   >
