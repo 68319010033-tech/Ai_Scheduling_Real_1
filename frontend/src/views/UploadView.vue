@@ -40,6 +40,18 @@ const feedback = ref({ type: '', title: '', items: [] })
 const previewSchema = computed(() => TABLE_SCHEMAS.find((t) => t.key === previewKey.value) || null)
 const previewTable = computed(() => (previewKey.value ? dataset.tables[previewKey.value] : null))
 
+// ตารางที่ยังขาดขึ้นก่อน
+const sortedSchemas = computed(() =>
+  [...TABLE_SCHEMAS].sort(
+    (a, b) => Number(!!dataset.tables[a.key]?.loaded) - Number(!!dataset.tables[b.key]?.loaded),
+  ),
+)
+
+// ปิดเมนูหลังกดเลือก
+function closeMenu(e) {
+  if (e.target.closest('button')) e.currentTarget.closest('details')?.removeAttribute('open')
+}
+
 async function processFiles(files) {
   if (!files || files.length === 0) return
   ingesting.value = true
@@ -247,167 +259,50 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="workspace space-y-5">
+  <div class="workspace mx-auto max-w-4xl space-y-5">
     <WorkflowHeader
-      :title="tr('1. นำเข้าข้อมูลชุดตารางสอน (9 ตาราง)', '1. Import Scheduling Dataset (9 Tables)')"
-      :description="tr('ลากวางไฟล์ Excel (.xlsx) ที่มีครบ 9 ชีตไฟล์เดียว, ไฟล์ .zip รวม CSV หรือเลือกไฟล์ CSV แยกทั้ง 9 ไฟล์พร้อมกัน ระบบจะอ่านและจับคู่ตารางให้อัตโนมัติทันที', 'Drop a single 9-sheet .xlsx workbook, a .zip of CSVs, or up to 9 .csv files at once. Tables are classified automatically by column headers.')"
+      :title="tr('1. นำเข้าข้อมูลตารางสอน', '1. Import Scheduling Data')"
+      :description="tr('รองรับ Excel ที่มี 9 ชีต, ZIP หรือ CSV หลายไฟล์ ระบบจับคู่ตารางให้อัตโนมัติ', 'Excel with 9 sheets, ZIP, or multiple CSVs. Tables are matched automatically.')"
     >
       <RouterLink to="/guide" class="btn-ghost">
         <BookOpen class="size-4" />
         <span>{{ tr('คู่มือและเทมเพลต', 'Guide & Templates') }}</span>
       </RouterLink>
+      <details v-if="dataset.hasAnyData" class="relative">
+        <summary class="btn-ghost cursor-pointer list-none">{{ tr('จัดการข้อมูล ▾', 'Manage data ▾') }}</summary>
+        <div class="absolute right-0 z-20 mt-1 flex w-56 flex-col gap-1 rounded-xl border border-slate-200 bg-white p-2 shadow-lg" @click="closeMenu">
+          <button type="button" class="btn-ghost justify-start text-xs" @click="exportJsonBackup">
+            <Download class="size-4" />{{ tr('ส่งออก JSON สำรอง', 'Export JSON backup') }}
+          </button>
+          <button type="button" class="btn-ghost justify-start text-xs" @click="backupInputRef?.click()">
+            <FileJson class="size-4" />{{ tr('กู้คืนจาก JSON', 'Restore JSON') }}
+          </button>
+          <button type="button" class="btn-ghost justify-start text-xs text-red-700 hover:bg-red-50" @click="handleClearAll">
+            <Trash2 class="size-4" />{{ tr('ล้างทั้งหมด', 'Clear all') }}
+          </button>
+        </div>
+      </details>
     </WorkflowHeader>
 
-    <!-- Full-Width Instant Dropzone -->
-    <section
-      class="card cursor-pointer border-2 border-dashed p-6 text-center transition-colors sm:p-10"
-      :class="
-        isDragging
-          ? 'border-primary-600 bg-emerald-50'
-          : 'border-slate-300 bg-white hover:border-primary-600 hover:bg-slate-50'
-      "
-      role="button"
-      tabindex="0"
-      :aria-label="tr('เลือกหรือวางไฟล์ Excel และ CSV เพื่อนำเข้าทันที', 'Select or drop Excel and CSV files for instant import')"
-      @click="fileInputRef?.click()"
-      @keydown.enter.prevent="fileInputRef?.click()"
-      @keydown.space.prevent="fileInputRef?.click()"
-      @dragover.prevent="isDragging = true"
-      @dragleave.prevent="isDragging = false"
-      @drop.prevent="onDrop"
-    >
-      <div class="mx-auto inline-flex size-14 items-center justify-center rounded-2xl bg-primary-50 text-primary-700">
-        <Upload class="size-7" />
+    <!-- ความคืบหน้า -->
+    <div v-if="dataset.hasAnyData">
+      <div class="flex flex-wrap justify-between gap-2 text-sm">
+        <p class="font-bold">{{ tr(`ได้แล้ว ${dataset.loadedCount} จาก ${TABLE_SCHEMAS.length} ตาราง`, `${dataset.loadedCount} of ${TABLE_SCHEMAS.length} tables`) }}</p>
+        <p v-if="dataset.summaryCounts.sections > 0" class="text-slate-600">
+          {{ tr(`${dataset.summaryCounts.sections} ตอนเรียน, ${dataset.summaryCounts.totalWeeklyPeriods} คาบ/สัปดาห์`, `${dataset.summaryCounts.sections} sections, ${dataset.summaryCounts.totalWeeklyPeriods} periods/week`) }}
+        </p>
       </div>
-      <h2 class="mt-3 text-lg font-bold">
-        {{
-          ingesting
-            ? tr('กำลังอ่านไฟล์และจับคู่คอลัมน์อัตโนมัติ...', 'Reading files and matching schemas...')
-            : tr('วางไฟล์ Excel (.xlsx) หรือ CSV ที่นี่ หรือคลิกเพื่อเลือกไฟล์', 'Drop Excel (.xlsx) or CSV files here, or click to browse')
-        }}
-      </h2>
-      <p class="mx-auto mt-1 max-w-2xl text-xs text-slate-600 sm:text-sm">
-        {{
-          tr(
-            'นำเข้าอัตโนมัติทันทีไม่ต้องกดยืนยันซ้ำ • รองรับไฟล์ Excel รวม 9 ชีต (ข้ามชีต README อัตโนมัติ) หรือเลือกหลายไฟล์ CSV พร้อมกัน',
-            'Instant ingestion with zero extra confirm clicks • Supports 1 multi-sheet .xlsx workbook (README auto-skipped) or multiple .csv files.',
-          )
-        }}
-      </p>
-      <input
-        ref="fileInputRef"
-        type="file"
-        multiple
-        accept=".xlsx,.xls,.csv,.zip"
-        class="hidden"
-        @change="onFileChange"
-      />
-    </section>
+      <div class="mt-1.5 h-2.5 overflow-hidden rounded-full bg-slate-200" role="progressbar" aria-valuemin="0" :aria-valuemax="TABLE_SCHEMAS.length" :aria-valuenow="dataset.loadedCount" :aria-label="tr('ตารางที่นำเข้าแล้ว', 'Imported tables')">
+        <div class="h-full bg-primary-700" :style="{ width: `${(dataset.loadedCount / TABLE_SCHEMAS.length) * 100}%` }"></div>
+      </div>
+    </div>
 
-    <!-- 4 Sample Presets Bar (matching Backend /api/datasets/samples: small, small_dirty, medium, large) -->
-    <section class="card space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <Sparkles class="size-4 text-primary-700" />
-          <h2 class="text-sm font-bold text-primary-900">
-            {{ tr('โหลดชุดข้อมูลตัวอย่างพร้อมทดสอบ (4 ขนาด • รองรับทดลอง Auto-Clean)', 'Built-In Sample Datasets (4 Presets • Includes Auto-Clean Demo)') }}
-          </h2>
-        </div>
-        <span class="text-xs text-slate-500">
-          {{ tr('แยกจากพื้นที่ทำงานว่าง ไม่แทรกข้อมูลเองโดยไม่กด', 'Explicit opt-in — never injects rows automatically') }}
-        </span>
-      </div>
-      <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-        <button
-          v-for="sample in SAMPLE_CATALOG"
-          :key="sample.id"
-          type="button"
-          class="flex cursor-pointer flex-col items-start rounded-xl border p-3 text-left transition-colors"
-          :class="
-            sample.id === 'small_dirty'
-              ? 'border-amber-300 bg-amber-50 hover:bg-amber-100'
-              : 'border-slate-200 bg-slate-50 hover:border-emerald-300 hover:bg-emerald-50'
-          "
-          @click="handleLoadSample(sample.id)"
-        >
-          <span class="text-xs font-bold text-slate-800">{{ tr(sample.labelTh, sample.labelEn) }}</span>
-          <span class="mt-1 text-[11px] text-slate-600">{{ tr(sample.descTh, sample.descEn) }}</span>
-        </button>
-      </div>
-    </section>
-
-    <!-- Visible Toolbar: Progress + JSON Backup/Restore + Clear -->
-    <section class="card flex flex-wrap items-center justify-between gap-3">
-      <div class="flex flex-wrap items-center gap-2">
-        <span
-          class="status-chip"
-          :class="dataset.allTablesLoaded ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'"
-        >
-          <CheckCircle2 v-if="dataset.allTablesLoaded" class="size-3.5" />
-          <AlertTriangle v-else class="size-3.5" />
-          <span>
-            {{
-              dataset.allTablesLoaded
-                ? tr('ครบทั้ง 9/9 ตารางแล้ว', 'All 9/9 tables ready')
-                : tr(`นำเข้าแล้ว ${dataset.loadedCount}/9 ตาราง (ขาดอีก ${dataset.missingTables.length})`, `${dataset.loadedCount}/9 tables loaded (${dataset.missingTables.length} missing)`)
-            }}
-          </span>
-        </span>
-        <span v-if="dataset.summaryCounts.sections > 0" class="status-chip bg-slate-100 text-slate-700">
-          {{ tr(`${dataset.summaryCounts.sections} ตอนเรียน • ${dataset.summaryCounts.totalWeeklyPeriods} คาบ/สัปดาห์`, `${dataset.summaryCounts.sections} sections • ${dataset.summaryCounts.totalWeeklyPeriods} periods/wk`) }}
-        </span>
-      </div>
-
-      <div class="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          class="btn-ghost min-h-10 px-3 py-1.5 text-xs"
-          :disabled="!dataset.hasAnyData"
-          @click="exportJsonBackup"
-        >
-          <Download class="size-4" />
-          <span>{{ tr('ส่งออก JSON สำรอง', 'Export JSON Backup') }}</span>
-        </button>
-        <button
-          type="button"
-          class="btn-ghost min-h-10 px-3 py-1.5 text-xs"
-          @click="backupInputRef?.click()"
-        >
-          <FileJson class="size-4" />
-          <span>{{ tr('กู้คืนจาก JSON', 'Restore JSON') }}</span>
-        </button>
-        <input
-          ref="backupInputRef"
-          type="file"
-          accept=".json,application/json"
-          class="hidden"
-          @change="handleRestoreJson"
-        />
-        <button
-          v-if="dataset.hasAnyData"
-          type="button"
-          class="btn-ghost min-h-10 border-red-200 px-3 py-1.5 text-xs text-red-700 hover:bg-red-50"
-          @click="handleClearAll"
-        >
-          <Trash2 class="size-4" />
-          <span>{{ tr('ล้างทั้งหมด', 'Clear All') }}</span>
-        </button>
-      </div>
-    </section>
-
-    <!-- Feedback Banner -->
     <div
       v-if="feedback.title"
       :role="feedback.type === 'error' ? 'alert' : 'status'"
       aria-live="polite"
       class="rounded-2xl border p-4 text-sm"
-      :class="
-        feedback.type === 'error'
-          ? 'border-red-200 bg-red-50 text-red-800'
-          : feedback.type === 'warning'
-            ? 'border-amber-200 bg-amber-50 text-amber-900'
-            : 'border-emerald-200 bg-emerald-50 text-emerald-900'
-      "
+      :class="feedback.type === 'error' ? 'border-red-200 bg-red-50 text-red-800' : feedback.type === 'warning' ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-emerald-200 bg-emerald-50 text-emerald-900'"
     >
       <p class="font-bold">{{ feedback.title }}</p>
       <ul v-if="feedback.items.length > 0" class="mt-1 list-disc space-y-0.5 pl-5 text-xs">
@@ -415,153 +310,124 @@ onMounted(() => {
       </ul>
     </div>
 
-    <!-- Storage Quota Warning -->
-    <div
-      v-if="!dataset.draftNotice.ok && dataset.draftNotice.message"
-      role="status"
-      aria-live="polite"
-      class="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-medium text-amber-900"
-    >
+    <div v-if="!dataset.draftNotice.ok && dataset.draftNotice.message" role="status" class="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-medium text-amber-900">
       {{ dataset.draftNotice.message }}
     </div>
 
-    <!-- Unresolved Sheets Manual Mapping -->
-    <section v-if="dataset.pendingSheets.length > 0" class="card space-y-3 border-amber-300 bg-amber-50">
-      <div class="flex items-center gap-2">
-        <AlertTriangle class="size-5 text-amber-700" />
-        <div>
-          <h2 class="text-sm font-bold text-amber-900">
-            {{ tr('ชีต/ไฟล์ที่ยังไม่สามารถเดาประเภทตารางได้อัตโนมัติ', 'Unclassified Sheets / Files') }}
-          </h2>
-          <p class="text-xs text-amber-800">
-            {{ tr('กรุณาเลือกประเภทตารางที่ตรงกันหรือกดข้าม', 'Select the matching target table or dismiss.') }}
+    <!-- ไฟล์ที่ต้องระบุประเภทเอง -->
+    <section v-if="dataset.pendingSheets.length > 0" class="space-y-2 rounded-2xl border-2 border-amber-600 bg-amber-50 p-4">
+      <h2 class="flex items-center gap-2 text-sm font-bold text-amber-900">
+        <AlertTriangle class="size-5" />
+        {{ tr(`มี ${dataset.pendingSheets.length} ไฟล์ที่ระบบไม่รู้ว่าเป็นตารางไหน`, `${dataset.pendingSheets.length} file(s) need a table type`) }}
+      </h2>
+      <div v-for="item in dataset.pendingSheets" :key="item.id" class="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-white p-3 text-xs">
+        <div class="min-w-48 flex-1">
+          <p class="font-bold">{{ item.sourceName }} <span v-if="item.sheet">[{{ item.sheet }}]</span></p>
+          <p class="break-all text-slate-600">{{ tr(`${item.rows.length} แถว, คอลัมน์: ${item.headers.join(', ')}`, `${item.rows.length} rows, headers: ${item.headers.join(', ')}`) }}</p>
+        </div>
+        <select v-model="item.assignedType" class="min-h-11 rounded-lg border border-slate-300 bg-white px-2.5" :aria-label="tr('เลือกประเภทตาราง', 'Select table type')">
+          <option value="">{{ tr('เลือกตาราง', 'Select table') }}</option>
+          <option v-for="s in TABLE_SCHEMAS" :key="s.key" :value="s.key">{{ tr(s.labelTh, s.labelEn) }}</option>
+        </select>
+        <button type="button" class="btn min-h-11 text-xs" :disabled="!item.assignedType" @click="dataset.assignPendingSheet(item.id, item.assignedType)">{{ tr('กำหนด', 'Assign') }}</button>
+        <button type="button" class="btn-ghost min-h-11 text-xs" @click="dataset.dismissPendingSheet(item.id)">{{ tr('ข้าม', 'Skip') }}</button>
+      </div>
+    </section>
+
+    <!-- จุดวางไฟล์ -->
+    <section
+      class="cursor-pointer rounded-2xl border-2 border-dashed border-primary-700 text-center transition-colors"
+      :class="[isDragging ? 'bg-emerald-50' : 'bg-white', dataset.hasAnyData ? 'p-5' : 'px-5 py-16']"
+      role="button"
+      tabindex="0"
+      @click="fileInputRef?.click()"
+      @keydown.enter.prevent="fileInputRef?.click()"
+      @keydown.space.prevent="fileInputRef?.click()"
+      @dragover.prevent="isDragging = true"
+      @dragleave.prevent="isDragging = false"
+      @drop.prevent="onDrop"
+    >
+      <Upload class="mx-auto size-8 text-primary-700" />
+      <h2 class="mt-2 text-lg font-bold" aria-live="polite">
+        {{ ingesting ? tr('กำลังอ่านไฟล์...', 'Reading files...') : dataset.allTablesLoaded ? tr('ครบแล้ว วางไฟล์ใหม่เพื่ออัปเดตได้', 'All set. Drop new files to update.') : dataset.hasAnyData ? tr('วางไฟล์ที่เหลือตรงนี้', 'Drop the remaining files here') : tr('ลากไฟล์ทั้งหมดมาวางตรงนี้', 'Drop all your files here') }}
+      </h2>
+      <span class="btn mt-3 inline-flex">{{ tr('เลือกไฟล์', 'Choose files') }}</span>
+    </section>
+
+    <!-- ตอนยังไม่มีข้อมูล -->
+    <template v-if="!dataset.hasAnyData">
+      <div>
+        <p class="mb-2 text-sm font-semibold">{{ tr(`ต้องมีครบ ${TABLE_SCHEMAS.length} ตาราง`, `${TABLE_SCHEMAS.length} tables required`) }}</p>
+        <ul class="flex flex-wrap gap-2 text-sm">
+          <li v-for="s in TABLE_SCHEMAS" :key="s.key" class="rounded-lg border border-slate-300 bg-white px-3 py-1">{{ tr(s.labelTh, s.labelEn) }}</li>
+        </ul>
+      </div>
+
+      <div class="flex flex-wrap items-start gap-2">
+        <details class="w-full">
+          <summary class="btn-ghost inline-flex cursor-pointer list-none">
+            <Sparkles class="size-4" />{{ tr('ลองด้วยข้อมูลตัวอย่าง ▾', 'Try sample data ▾') }}
+          </summary>
+          <div class="mt-2 grid gap-2 sm:grid-cols-2" @click="closeMenu">
+            <button v-for="sample in SAMPLE_CATALOG" :key="sample.id" type="button" class="cursor-pointer rounded-xl border border-slate-200 bg-white p-3 text-left hover:bg-emerald-50" @click="handleLoadSample(sample.id)">
+              <span class="block text-sm font-bold">{{ tr(sample.labelTh, sample.labelEn) }}</span>
+              <span class="block text-xs text-slate-600">{{ tr(sample.descTh, sample.descEn) }}</span>
+            </button>
+          </div>
+        </details>
+        <button type="button" class="btn-ghost" @click="backupInputRef?.click()">
+          <FileJson class="size-4" />{{ tr('กู้คืนจาก JSON', 'Restore JSON') }}
+        </button>
+      </div>
+    </template>
+
+    <!-- รายการตาราง: ที่ยังขาดอยู่บนสุด -->
+    <ul v-else class="divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white">
+      <li
+        v-for="schema in sortedSchemas"
+        :key="schema.key"
+        class="flex flex-wrap items-center gap-3 px-4 py-2.5 first:rounded-t-2xl last:rounded-b-2xl"
+        :class="{ 'bg-amber-50': !dataset.tables[schema.key]?.loaded }"
+      >
+        <CheckCircle2 v-if="dataset.tables[schema.key]?.loaded" class="size-5 shrink-0 text-primary-700" />
+        <Circle v-else class="size-5 shrink-0 text-amber-700" />
+        <div class="min-w-40 flex-1">
+          <p class="text-sm font-bold">{{ tr(schema.labelTh, schema.labelEn) }}</p>
+          <p class="break-all text-xs text-slate-600">
+            <template v-if="dataset.tables[schema.key]?.loaded">
+              {{ dataset.tables[schema.key].sourceName }}<span v-if="dataset.tables[schema.key].sheet"> ({{ dataset.tables[schema.key].sheet }})</span>,
+              {{ dataset.tables[schema.key].rows.length }} {{ tr('แถว', 'rows') }}
+            </template>
+            <template v-else>{{ tr('ยังไม่ได้นำเข้า', 'Not imported yet') }}</template>
           </p>
         </div>
-      </div>
 
-      <div class="space-y-2">
-        <div
-          v-for="item in dataset.pendingSheets"
-          :key="item.id"
-          class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-white p-3 text-xs"
-        >
-          <div class="min-w-0 flex-1">
-            <p class="font-bold text-slate-800">
-              {{ item.sourceName }} <span v-if="item.sheet" class="text-primary-700">[{{ item.sheet }}]</span>
-            </p>
-            <p class="mt-0.5 truncate text-slate-500">
-              {{ tr(`${item.rows.length} แถว • คอลัมน์: ${item.headers.join(', ')}`, `${item.rows.length} rows • Headers: ${item.headers.join(', ')}`) }}
-            </p>
-          </div>
-          <div class="flex items-center gap-2">
-            <select
-              v-model="item.assignedType"
-              class="min-h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
-              :aria-label="tr('เลือกประเภทตาราง', 'Select table type')"
-            >
-              <option value="">{{ tr('-- เลือกตาราง --', '-- Select Table --') }}</option>
-              <option v-for="s in TABLE_SCHEMAS" :key="s.key" :value="s.key">{{ s.key }}</option>
-            </select>
-            <button
-              type="button"
-              class="btn min-h-9 px-3 py-1.5 text-xs"
-              :disabled="!item.assignedType"
-              @click="dataset.assignPendingSheet(item.id, item.assignedType)"
-            >
-              {{ tr('กำหนด', 'Assign') }}
-            </button>
-            <button
-              type="button"
-              class="btn-ghost min-h-9 px-2.5 py-1.5 text-xs"
-              :aria-label="tr('ข้ามรายการนี้', 'Dismiss item')"
-              @click="dataset.dismissPendingSheet(item.id)"
-            >
-              <X class="size-3.5" />
-            </button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 9-Table Status Grid -->
-    <section class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-      <article
-        v-for="schema in TABLE_SCHEMAS"
-        :key="schema.key"
-        class="card flex flex-col justify-between gap-3"
-        :class="dataset.tables[schema.key]?.loaded ? 'border-emerald-200' : ''"
-      >
-        <div>
-          <div class="flex items-start justify-between gap-2">
-            <div class="flex min-w-0 items-center gap-2.5">
-              <CheckCircle2 v-if="dataset.tables[schema.key]?.loaded" class="size-5 shrink-0 text-primary-600" />
-              <Circle v-else class="size-5 shrink-0 text-slate-300" />
-              <div class="min-w-0">
-                <h3 class="truncate text-sm font-bold">{{ tr(schema.labelTh, schema.labelEn) }}</h3>
-                <p class="truncate text-[11px] text-slate-500">
-                  <template v-if="dataset.tables[schema.key]?.loaded">
-                    {{ dataset.tables[schema.key].sourceName }}
-                    <span v-if="dataset.tables[schema.key].sheet"> ({{ dataset.tables[schema.key].sheet }})</span>
-                  </template>
-                  <template v-else>
-                    {{ tr('ยังไม่ได้นำเข้าข้อมูล', 'Not imported yet') }}
-                  </template>
-                </p>
-              </div>
+        <template v-if="dataset.tables[schema.key]?.loaded">
+          <button type="button" class="btn-ghost min-h-11 text-xs" @click="openTablePreview(schema.key)">
+            <Eye class="size-4" />{{ tr('ดูข้อมูล', 'Inspect') }}
+          </button>
+          <details class="relative">
+            <summary class="btn-ghost min-h-11 cursor-pointer list-none text-xs" :aria-label="tr(`ตัวเลือกของ ${schema.labelTh}`, `Options for ${schema.labelEn}`)">⋯</summary>
+            <div class="absolute right-0 z-10 mt-1 flex w-40 flex-col gap-1 rounded-xl border border-slate-200 bg-white p-2 shadow-lg" @click="closeMenu">
+              <button type="button" class="btn-ghost justify-start text-xs" @click="triggerReplaceTable(schema.key)">
+                <FileSpreadsheet class="size-4" />{{ tr('เปลี่ยนไฟล์', 'Replace') }}
+              </button>
+              <button type="button" class="btn-ghost justify-start text-xs text-red-700 hover:bg-red-50" @click="handleRemoveTable(schema.key)">
+                <Trash2 class="size-4" />{{ tr('นำออก', 'Remove') }}
+              </button>
             </div>
-            <span
-              class="status-chip shrink-0 tabular-nums text-[11px]"
-              :class="dataset.tables[schema.key]?.loaded ? 'bg-emerald-50 text-primary-700' : 'bg-slate-100 text-slate-600'"
-            >
-              {{
-                dataset.tables[schema.key]?.loaded
-                  ? tr(`${dataset.tables[schema.key].rows.length} แถว`, `${dataset.tables[schema.key].rows.length} rows`)
-                  : tr('ขาดไฟล์', 'Missing')
-              }}
-            </span>
-          </div>
-        </div>
+          </details>
+        </template>
+        <button v-else type="button" class="btn-ghost min-h-11 text-xs" @click="triggerReplaceTable(schema.key)">
+          <FileSpreadsheet class="size-4" />{{ tr('เลือกไฟล์', 'Select file') }}
+        </button>
+      </li>
+    </ul>
 
-        <div class="flex items-center gap-2 border-t border-slate-100 pt-2.5">
-          <button
-            v-if="dataset.tables[schema.key]?.loaded"
-            type="button"
-            class="btn-ghost min-h-9 flex-1 px-2.5 py-1.5 text-xs"
-            @click="openTablePreview(schema.key)"
-          >
-            <Eye class="size-3.5" />
-            <span>{{ tr('ดูข้อมูล', 'Inspect') }}</span>
-          </button>
-          <button
-            type="button"
-            class="btn-ghost min-h-9 flex-1 px-2.5 py-1.5 text-xs"
-            @click="triggerReplaceTable(schema.key)"
-          >
-            <FileSpreadsheet class="size-3.5" />
-            <span>{{ dataset.tables[schema.key]?.loaded ? tr('เปลี่ยนไฟล์', 'Replace') : tr('เลือกไฟล์', 'Select File') }}</span>
-          </button>
-          <button
-            v-if="dataset.tables[schema.key]?.loaded"
-            type="button"
-            class="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-red-200 bg-red-50 text-red-600 hover:bg-red-100"
-            :aria-label="tr(`นำตาราง ${schema.key} ออก`, `Remove ${schema.key}`)"
-            @click="handleRemoveTable(schema.key)"
-          >
-            <Trash2 class="size-3.5" />
-          </button>
-        </div>
-      </article>
-    </section>
+    <input ref="fileInputRef" type="file" multiple accept=".xlsx,.xls,.csv,.zip" class="hidden" @change="onFileChange" />
+    <input ref="replaceInputRef" type="file" accept=".xlsx,.xls,.csv" class="hidden" @change="onReplaceFileChange" />
+    <input ref="backupInputRef" type="file" accept=".json,application/json" class="hidden" @change="handleRestoreJson" />
 
-    <input
-      ref="replaceInputRef"
-      type="file"
-      accept=".xlsx,.xls,.csv"
-      class="hidden"
-      @change="onReplaceFileChange"
-    />
-
-    <!-- Scalable Saved Datasets Library Bar -->
     <SavedLibraryBar
       :title="tr('คลังชุดข้อมูลที่บันทึกไว้', 'Saved Datasets Library')"
       :placeholder="tr('ตั้งชื่อชุดข้อมูล เช่น ชุดข้อมูลขนาดใหญ่ เทอม 1/2569', 'Dataset name, e.g. Large Term 1/2026')"
@@ -573,28 +439,16 @@ onMounted(() => {
       @delete="dataset.deleteSavedSnapshot"
     />
 
-    <!-- Action Bar -->
-    <section class="action-bar">
-      <div class="text-sm">
-        <p class="font-bold text-slate-800">
-          {{
-            dataset.allTablesLoaded
-              ? tr('นำเข้าครบทั้ง 9 ตารางแล้ว พร้อมเข้าสู่ขั้นตรวจสอบข้อมูล', 'All 9 tables imported — ready for validation')
-              : tr(`กรุณานำเข้าให้ครบอีก ${dataset.missingTables.length} ตาราง: ${dataset.missingTables.map((t) => t.key).join(', ')}`, `Missing ${dataset.missingTables.length} table(s): ${dataset.missingTables.map((t) => t.key).join(', ')}`)
-          }}
-        </p>
-      </div>
-      <RouterLink
-        to="/validate"
-        class="btn"
-        :class="{ 'pointer-events-none opacity-40': !dataset.hasAnyData }"
-      >
-        <span>{{ tr('ถัดไป: ตรวจสอบและแก้ข้อมูล', 'Next: Validate & Clean') }}</span>
+    <section v-if="dataset.hasAnyData" class="action-bar sticky bottom-3 z-10">
+      <p class="text-sm font-bold">
+        {{ dataset.allTablesLoaded ? tr('ครบแล้ว พร้อมตรวจสอบ', 'Ready for validation') : tr(`ขาดอีก ${dataset.missingTables.length} ตาราง`, `${dataset.missingTables.length} table(s) missing`) }}
+      </p>
+      <RouterLink to="/validate" class="btn">
+        <span>{{ tr('ตรวจสอบข้อมูล', 'Validate data') }}</span>
         <ArrowRight class="size-4" />
       </RouterLink>
     </section>
 
-    <!-- Inspect Table Dialog -->
     <dialog
       ref="previewDialogRef"
       class="m-auto w-[calc(100%-2rem)] max-w-5xl rounded-2xl border border-slate-200 bg-white p-0 text-slate-800 shadow-2xl backdrop:bg-slate-950/55"
@@ -603,63 +457,34 @@ onMounted(() => {
       <div v-if="previewSchema && previewTable" class="flex flex-col">
         <div class="flex items-center justify-between border-b border-slate-200 px-5 py-4">
           <div>
-            <h3 class="text-base font-bold">
-              {{ tr(previewSchema.labelTh, previewSchema.labelEn) }} ({{ previewTable.rows.length }} {{ tr('แถว', 'rows') }})
-            </h3>
+            <h3 class="text-base font-bold">{{ tr(previewSchema.labelTh, previewSchema.labelEn) }} ({{ previewTable.rows.length }} {{ tr('แถว', 'rows') }})</h3>
             <p class="text-xs text-slate-500">
-              {{ previewTable.sourceName }}
-              <span v-if="previewTable.sheet"> • {{ previewTable.sheet }}</span>
-              — {{ tr('แสดง 30 แถวแรก', 'Showing first 30 rows') }}
+              {{ previewTable.sourceName }}<span v-if="previewTable.sheet"> ({{ previewTable.sheet }})</span>,
+              {{ tr('แสดง 30 แถวแรก', 'Showing first 30 rows') }}
             </p>
           </div>
-          <button
-            type="button"
-            class="cursor-pointer rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-            :aria-label="tr('ปิดหน้าต่างดูข้อมูล', 'Close table preview')"
-            @click="closeTablePreview"
-          >
+          <button type="button" class="cursor-pointer rounded-lg p-3 text-slate-500 hover:bg-slate-100" :aria-label="tr('ปิดหน้าต่างดูข้อมูล', 'Close table preview')" @click="closeTablePreview">
             <X class="size-4" />
           </button>
         </div>
-
         <div class="max-h-[65vh] overflow-auto p-5">
           <table class="font-table w-full border-collapse text-left text-xs">
             <thead>
               <tr class="border-b border-slate-200 bg-slate-50">
                 <th class="px-2.5 py-2 font-bold text-slate-500">#</th>
-                <th
-                  v-for="col in previewTable.columns"
-                  :key="col"
-                  class="whitespace-nowrap px-3 py-2 font-bold text-slate-700"
-                >
-                  {{ col }}
-                </th>
+                <th v-for="col in previewTable.columns" :key="col" class="whitespace-nowrap px-3 py-2 font-bold text-slate-700">{{ col }}</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-100">
               <tr v-for="(row, idx) in previewTable.rows.slice(0, 30)" :key="idx">
                 <td class="px-2.5 py-2 tabular-nums text-slate-400">{{ idx + 1 }}</td>
-                <td
-                  v-for="col in previewTable.columns"
-                  :key="col"
-                  class="whitespace-nowrap px-3 py-2 text-slate-700"
-                >
-                  {{ row[col] }}
-                </td>
+                <td v-for="col in previewTable.columns" :key="col" class="whitespace-nowrap px-3 py-2 text-slate-700">{{ row[col] }}</td>
               </tr>
               <tr v-if="previewTable.rows.length === 0">
-                <td :colspan="previewTable.columns.length + 1" class="py-8 text-center text-slate-500">
-                  {{ tr('ตารางนี้ไม่มีแถวข้อมูล (0 แถว)', 'This table has 0 data rows.') }}
-                </td>
+                <td :colspan="previewTable.columns.length + 1" class="py-8 text-center text-slate-500">{{ tr('ตารางนี้ไม่มีแถวข้อมูล', 'This table has no data rows.') }}</td>
               </tr>
             </tbody>
           </table>
-        </div>
-
-        <div class="flex justify-end border-t border-slate-200 px-5 py-3">
-          <button type="button" class="btn-ghost min-h-9 px-4 py-1.5 text-xs" @click="closeTablePreview">
-            {{ tr('ปิด', 'Close') }}
-          </button>
         </div>
       </div>
     </dialog>
