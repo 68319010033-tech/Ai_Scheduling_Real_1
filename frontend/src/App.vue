@@ -29,6 +29,11 @@ const auth = useAuth()
 const mobileDrawerOpen = ref(false)
 const mobileMenuBtnRef = ref(null)
 const logoutModal = ref(null)
+const routerReady = ref(false)
+
+router.isReady().then(() => {
+  routerReady.value = true
+})
 
 const isStandaloneRoute = computed(() => route.name === 'login' || route.name === 'print')
 
@@ -92,7 +97,21 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <RouterView v-if="isStandaloneRoute" />
+  <!-- Neutral startup frame until initial route & auth state resolve (F24) -->
+  <div
+    v-if="!routerReady"
+    class="startup-shell flex min-h-dvh items-center justify-center"
+    role="status"
+    aria-live="polite"
+    :aria-label="tr('กำลังเตรียมระบบ', 'Loading workspace')"
+  >
+    <div class="flex flex-col items-center gap-3">
+      <div class="size-9 animate-spin rounded-full border-2 border-primary-700 border-t-transparent" />
+      <span class="sr-only">{{ tr('กำลังโหลด...', 'Loading...') }}</span>
+    </div>
+  </div>
+
+  <RouterView v-else-if="isStandaloneRoute" />
 
   <div v-else class="min-h-dvh">
     <!-- Desktop Collapsible Sidebar (76px -> 256px over 300ms, labels 200ms) -->
