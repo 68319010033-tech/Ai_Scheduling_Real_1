@@ -226,7 +226,7 @@ function beginMoveEntry(entry) {
   }
 }
 
-function handleDropSlot({ day, period }) {
+async function handleDropSlot({ day, period }) {
   if (!movingEntry.value || !schedule.activeSchedule) return
   const evalRes = moveSlotEvaluations.value?.get(`${day}|${period}`)
   if (!evalRes?.valid) {
@@ -237,7 +237,8 @@ function handleDropSlot({ day, period }) {
     return
   }
 
-  const movingKey = getEntryKey(movingEntry.value)
+  const targetEntry = movingEntry.value
+  const movingKey = getEntryKey(targetEntry)
   const nextEntries = schedule.activeSchedule.entries.map((e) => {
     if (getEntryKey(e) !== movingKey) return { ...e }
     return {
@@ -248,29 +249,60 @@ function handleDropSlot({ day, period }) {
     }
   })
 
-  schedule.applyScheduleEntriesMutation(nextEntries, movingKey)
-  editNotice.value = {
-    type: 'success',
-    text: tr(
-      `ย้าย ${movingEntry.value.section_id} ไปวัน${day} คาบ ${period}–${period + movingEntry.value.length - 1} ห้อง ${evalRes.preferredRoomId} เรียบร้อยแล้ว`,
-      `Moved ${movingEntry.value.section_id} to ${day} P${period}–P${period + movingEntry.value.length - 1} [${evalRes.preferredRoomId}].`,
-    ),
+  try {
+    await schedule.commitEntryMove({
+      section_id: targetEntry.section_id,
+      meeting_no: targetEntry.meeting_no,
+      day,
+      start_period: period,
+      room_id: evalRes.preferredRoomId,
+      nextEntries,
+      movedKey,
+    })
+    editNotice.value = {
+      type: 'success',
+      text: tr(
+        `ย้าย ${targetEntry.section_id} ไปวัน${day} คาบ ${period}–${period + targetEntry.length - 1} ห้อง ${evalRes.preferredRoomId} เรียบร้อยแล้ว`,
+        `Moved ${targetEntry.section_id} to ${day} P${period}–P${period + targetEntry.length - 1} [${evalRes.preferredRoomId}].`,
+      ),
+    }
+    movingEntry.value = null
+  } catch (err) {
+    editNotice.value = {
+      type: 'error',
+      text: err?.message || tr('เซิร์ฟเวอร์ปฏิเสธการย้ายคาบเนื่องจากพบการชน', 'Server rejected move due to conflict.'),
+    }
   }
-  movingEntry.value = null
 }
 
-function handleChangeRoom() {
+async function handleChangeRoom() {
   if (!detailEntry.value || !detailRoomChoice.value || detailRoomChoice.value === detailEntry.value.room_id) return
-  const key = getEntryKey(detailEntry.value)
+  const target = detailEntry.value
+  const key = getEntryKey(target)
   const nextEntries = schedule.activeSchedule.entries.map((e) =>
     getEntryKey(e) === key ? { ...e, room_id: detailRoomChoice.value } : { ...e },
   )
-  schedule.applyScheduleEntriesMutation(nextEntries, key)
-  editNotice.value = {
-    type: 'success',
-    text: tr(`เปลี่ยนห้องของ ${detailEntry.value.section_id} เป็น ${detailRoomChoice.value} แล้ว`, `Changed room for ${detailEntry.value.section_id} to ${detailRoomChoice.value}.`),
+  try {
+    await schedule.commitEntryMove({
+      section_id: target.section_id,
+      meeting_no: target.meeting_no,
+      day: target.day,
+      start_period: target.start_period,
+      room_id: detailRoomChoice.value,
+      nextEntries,
+      movedKey: key,
+    })
+    editNotice.value = {
+      type: 'success',
+      text: tr(`เปลี่ยนห้องของ ${target.section_id} เป็น ${detailRoomChoice.value} แล้ว`, `Changed room for ${target.section_id} to ${detailRoomChoice.value}.`),
+    }
+    closeEntryDetail()
+  } catch (err) {
+    editNotice.value = {
+      type: 'error',
+      text: err?.message || tr('ไม่สามารถเปลี่ยนห้องได้', 'Unable to change room.'),
+    }
   }
-  closeEntryDetail()
 }
 
 function handleSplitByOne() {
@@ -360,8 +392,8 @@ function handleSaveSchedule(name) {
   }
 }
 
-function handleLoadSchedule(item) {
-  if (schedule.loadSavedSchedule(item)) {
+async function handleLoadSchedule(item) {
+  if (await schedule.loadSavedSchedule(item)) {
     editNotice.value = {
       type: 'success',
       text: tr(`เปิดตารางที่บันทึกไว้ '${item.name}' เรียบร้อยแล้ว`, `Opened saved schedule '${item.name}'.`),
@@ -372,6 +404,7 @@ function handleLoadSchedule(item) {
 onMounted(() => {
   dataset.hydrateForAccount()
   schedule.hydrateForAccount()
+  schedule.refreshBackendSchedules()
 })
 </script>
 

@@ -56,8 +56,11 @@ export const useDatasetStore = defineStore('dataset', () => {
 
   const workspaceLabel = ref('ภาคเรียนที่ 1 ปีการศึกษา 2569')
   const datasetId = ref('')
+  const backendDatasetId = ref('')
+  const backendDatasetVersion = ref(0)
   const datasetVersion = ref(1)
   const datasetName = ref('')
+  const activeSampleId = ref('')
   const tables = ref(createEmptyTables())
   const pendingSheets = ref([]) // Sheets/files whose table type couldn't be auto-detected
   const cleansingLog = ref([])
@@ -98,8 +101,11 @@ export const useDatasetStore = defineStore('dataset', () => {
     if (active && active.tables) {
       workspaceLabel.value = active.workspaceLabel || 'ภาคเรียนที่ 1 ปีการศึกษา 2569'
       datasetId.value = active.datasetId || ''
+      backendDatasetId.value = active.backendDatasetId || ''
+      backendDatasetVersion.value = Number(active.backendDatasetVersion || 0)
       datasetVersion.value = Number(active.datasetVersion || 1)
       datasetName.value = active.datasetName || ''
+      activeSampleId.value = active.activeSampleId || ''
       activeSavedId.value = active.activeSavedId || ''
       cleansingLog.value = Array.isArray(active.cleansingLog) ? active.cleansingLog : []
       validationState.value = active.validationState || {
@@ -123,8 +129,11 @@ export const useDatasetStore = defineStore('dataset', () => {
     } else {
       tables.value = createEmptyTables()
       datasetId.value = ''
+      backendDatasetId.value = ''
+      backendDatasetVersion.value = 0
       datasetVersion.value = 1
       datasetName.value = ''
+      activeSampleId.value = ''
       activeSavedId.value = ''
       cleansingLog.value = []
       validationState.value = {
@@ -141,8 +150,11 @@ export const useDatasetStore = defineStore('dataset', () => {
     const payload = {
       workspaceLabel: workspaceLabel.value,
       datasetId: datasetId.value,
+      backendDatasetId: backendDatasetId.value,
+      backendDatasetVersion: backendDatasetVersion.value,
       datasetVersion: datasetVersion.value,
       datasetName: datasetName.value,
+      activeSampleId: activeSampleId.value,
       activeSavedId: activeSavedId.value,
       tables: tables.value,
       cleansingLog: cleansingLog.value,
@@ -318,14 +330,14 @@ export const useDatasetStore = defineStore('dataset', () => {
     let sampleTables = null
     let sourceLabel = `sample_${sampleId}.xlsx`
 
-    // Try Backend GET /api/datasets/samples/:sampleId?autoClean=false first when online
+    // Try Backend GET /api/datasets/samples/:sampleId?autoClean=false&includeTables=true first when online
     if (auth.backendOnline) {
       try {
-        const res = await apiRequest(`/datasets/samples/${sampleId}?autoClean=false`, { timeoutMs: 6000 })
+        const res = await apiRequest(`/datasets/samples/${sampleId}?autoClean=false&includeTables=true`, { timeoutMs: 8000 })
         const apiTables = res?.tables || res?.dataset?.tables || res?.data?.tables
         if (apiTables && typeof apiTables === 'object') {
           sampleTables = apiTables
-          sourceLabel = `api_sample_${sampleId}.xlsx`
+          sourceLabel = res?.sample?.filename || `api_sample_${sampleId}.xlsx`
         }
       } catch {
         /* fallback smoothly to built-in local sample generator */
@@ -359,6 +371,9 @@ export const useDatasetStore = defineStore('dataset', () => {
       }
     }
     datasetId.value = `ds-sample-${sampleId}-${Date.now()}`
+    backendDatasetId.value = ''
+    backendDatasetVersion.value = 0
+    activeSampleId.value = sampleId
     datasetName.value = `ชุดตัวอย่าง ${meta.labelTh}`
     activeSavedId.value = ''
     cleansingLog.value = []
@@ -367,6 +382,153 @@ export const useDatasetStore = defineStore('dataset', () => {
     markUnchecked()
     persistActive()
     return { sampleId, source: sourceLabel }
+  }
+
+  /**
+   * Build plain { timeslots: [...], ... } object for Backend /api/datasets/* endpoints.
+   */
+  function buildPlainTablesPayload(extraTeacherUnavailability = []) {
+    const plain = {}
+    for (const key of TABLE_KEYS) {
+      plain[key] = (tables.value[key]?.rows || []).map((r) => ({ ...r }))
+    }
+    if (extraTeacherUnavailability.length > 0) {
+      plain.teacher_unavailability = [...plain.teacher_unavailability, ...extraTeacherUnavailability]
+    }
+    return plain
+  }
+
+  /**
+   * Commit or update current 9-table dataset on the Backend so /api/jobs and /api/benchmarks/compare
+   * execute against the real Python AI solver + independent JS validator.
+   */
+  async function syncToBackend({ autoClean = false, name = '', extraTeacherUnavailability = [] } = {}) {
+    if (!auth.backendOnline) return null
+    const plainTables = buildPlainTablesPayload(extraTeacherUnavailability)
+    const displayName = (name || datasetName.value || workspaceLabel.value || 'Uploaded Dataset').trim()
+
+    // Try updating existing backend dataset if no extra transient teacher blocks are injected
+    if (backendDatasetId.value && backendDatasetVersion.value > 0 && extraTeacherUnavailability.length === 0) {
+      try {
+        const putRes = await apiRequest(`/datasets/${backendDatasetId.value}`, {
+          method: 'PUT',
+          body: {
+            expectedVersion: backendDatasetVersion.value,
+            name: displayName,
+            autoClean,
+            tables: plainTables,
+          },
+          timeoutMs: 15000,
+        })
+        if (putRes?.dataset?.id) {
+          backendDatasetId.value = putRes.dataset.id
+          backendDatasetVersion.value = Number(putRes.dataset.version || backendDatasetVersion.value + 1)
+          persistActive()
+          return putRes
+        }
+      } catch (err) {
+        if (err?.status === 422) throw err
+        // On 404 or 409 fall through to fresh commit
+      }
+    }
+
+    const res = await apiRequest('/datasets/upload', {
+      method: 'POST',
+      body: {
+        mode: 'commit',
+        autoClean,
+        name: displayName,
+        tables: plainTables,
+      },
+      timeoutMs: 15000,
+    })
+
+    if (res?.dataset?.id) {
+      backendDatasetId.value = res.dataset.id
+      backendDatasetVersion.value = Number(res.dataset.version || 1)
+      datasetId.value = res.dataset.id
+      persistActive()
+      refreshBackendDatasets().catch(() => {})
+    }
+    return res
+  }
+
+  /**
+   * Run Backend's full Auto-Clean preview (exact + inferred + estimated fixes) and apply to workspace.
+   */
+  async function runBackendAutoClean() {
+    if (!auth.backendOnline) return null
+    const res = await apiRequest('/datasets/upload', {
+      method: 'POST',
+      body: {
+        mode: 'preview',
+        autoClean: true,
+        includeTables: true,
+        tables: buildPlainTablesPayload(),
+      },
+      timeoutMs: 15000,
+    })
+
+    if (res?.tables) {
+      pushBatchUndoSnapshot('backend-auto-clean')
+      const now = new Date().toISOString()
+      for (const schema of TABLE_SCHEMAS) {
+        const rows = Array.isArray(res.tables[schema.key]) ? res.tables[schema.key] : []
+        tables.value[schema.key] = {
+          loaded: true,
+          sourceName: tables.value[schema.key]?.sourceName || `${schema.key}.csv`,
+          sheet: schema.key,
+          columns: [...schema.columns],
+          rows: rows.map((r) => {
+            const obj = {}
+            for (const col of schema.columns) {
+              obj[col] = r?.[col] === undefined || r?.[col] === null ? '' : String(r[col])
+            }
+            return obj
+          }),
+          updatedAt: now,
+        }
+      }
+
+      const apiLogs = Array.isArray(res.cleansingLog) ? res.cleansingLog : []
+      for (const entry of apiLogs) {
+        cleansingLog.value.unshift({
+          timestamp: now,
+          table: entry.sheet || entry.table || '',
+          sourceFile: entry.sheet || 'backend-auto-clean',
+          row: entry.row ?? '-',
+          column: entry.field || entry.column || '(แถว)',
+          previousValue: String(entry.before ?? entry.original ?? ''),
+          newValue: String(entry.after ?? entry.fixed ?? ''),
+          actor: `backend-${entry.confidence || 'exact'}`,
+        })
+      }
+
+      backendDatasetId.value = ''
+      backendDatasetVersion.value = 0
+      markUnchecked()
+      persistActive()
+    }
+    return res
+  }
+
+  async function refreshBackendDatasets() {
+    if (!auth.backendOnline || !auth.user) return
+    try {
+      const res = await apiRequest('/datasets', { timeoutMs: 5000 })
+      const apiList = Array.isArray(res?.datasets) ? res.datasets : []
+      const mappedApi = apiList.map((d) => ({
+        id: d.id,
+        backendId: d.id,
+        name: d.name,
+        meta: `v${d.version} • ${d.summary?.counts?.sections ?? 0} ตอนเรียน • Cloud`,
+        savedAt: d.updatedAt ? new Date(d.updatedAt).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' }) : '',
+      }))
+      const localOnly = savedDatasets.value.filter((s) => !s.backendId)
+      savedDatasets.value = [...mappedApi, ...localOnly]
+    } catch {
+      /* keep local list */
+    }
   }
 
   function clearWorkspace() {
@@ -393,10 +555,30 @@ export const useDatasetStore = defineStore('dataset', () => {
     persistActive()
   }
 
-  function saveCurrentSnapshot(name) {
+  async function saveCurrentSnapshot(name) {
     hydrateForAccount()
     const cleanName = String(name || '').trim()
     if (!cleanName || !hasAnyData.value) return null
+
+    if (auth.backendOnline && allTablesLoaded.value) {
+      try {
+        const synced = await syncToBackend({ autoClean: false, name: cleanName })
+        if (synced?.dataset?.id) {
+          activeSavedId.value = synced.dataset.id
+          datasetName.value = cleanName
+          persistActive()
+          return {
+            id: synced.dataset.id,
+            backendId: synced.dataset.id,
+            name: cleanName,
+            meta: `v${synced.dataset.version} • Cloud`,
+          }
+        }
+      } catch {
+        /* fall back to saving locally if dataset still has validation errors */
+      }
+    }
+
     const snapshot = {
       id: `snap-${Date.now()}`,
       name: cleanName,
@@ -408,16 +590,59 @@ export const useDatasetStore = defineStore('dataset', () => {
       tables: JSON.parse(JSON.stringify(tables.value)),
       cleansingLog: JSON.parse(JSON.stringify(cleansingLog.value)),
     }
-    const nextList = [snapshot, ...savedDatasets.value.filter((i) => i.name !== cleanName)]
-    savedDatasets.value = safeWriteLocal(savedKey(), nextList)
+    const localOnly = savedDatasets.value.filter((i) => !i.backendId && i.name !== cleanName)
+    const savedLocal = safeWriteLocal(savedKey(), [snapshot, ...localOnly])
+    const apiItems = savedDatasets.value.filter((i) => i.backendId)
+    savedDatasets.value = [...apiItems, ...savedLocal]
     activeSavedId.value = snapshot.id
     datasetName.value = cleanName
     persistActive()
     return snapshot
   }
 
-  function loadSavedSnapshot(item) {
+  async function loadSavedSnapshot(item) {
     hydrateForAccount()
+    if (item?.backendId && auth.backendOnline) {
+      try {
+        const res = await apiRequest(`/datasets/${item.backendId}`, { timeoutMs: 8000 })
+        const rec = res?.dataset
+        if (rec?.tables) {
+          const nextTables = createEmptyTables()
+          const now = new Date().toISOString()
+          for (const schema of TABLE_SCHEMAS) {
+            const rows = Array.isArray(rec.tables[schema.key]) ? rec.tables[schema.key] : []
+            nextTables[schema.key] = {
+              loaded: true,
+              sourceName: `${rec.name} (${schema.key})`,
+              sheet: schema.key,
+              columns: [...schema.columns],
+              rows: rows.map((r) => {
+                const obj = {}
+                for (const col of schema.columns) {
+                  obj[col] = r?.[col] === undefined || r?.[col] === null ? '' : String(r[col])
+                }
+                return obj
+              }),
+              updatedAt: now,
+            }
+          }
+          tables.value = nextTables
+          backendDatasetId.value = rec.id
+          backendDatasetVersion.value = Number(rec.version || 1)
+          datasetId.value = rec.id
+          datasetName.value = rec.name
+          activeSavedId.value = rec.id
+          undoStack.value = []
+          pendingSheets.value = []
+          markUnchecked()
+          persistActive()
+          return true
+        }
+      } catch {
+        return false
+      }
+    }
+
     const found = savedDatasets.value.find((s) => s.id === item.id)
     if (!found || !found.tables) return false
     const nextTables = createEmptyTables()
@@ -429,6 +654,8 @@ export const useDatasetStore = defineStore('dataset', () => {
     tables.value = nextTables
     workspaceLabel.value = found.workspaceLabel || workspaceLabel.value
     datasetId.value = found.datasetId || `ds-${Date.now()}`
+    backendDatasetId.value = ''
+    backendDatasetVersion.value = 0
     datasetVersion.value = Number(found.datasetVersion || 1)
     datasetName.value = found.name
     activeSavedId.value = found.id
@@ -440,10 +667,25 @@ export const useDatasetStore = defineStore('dataset', () => {
     return true
   }
 
-  function deleteSavedSnapshot(item) {
+  async function deleteSavedSnapshot(item) {
     hydrateForAccount()
-    const nextList = savedDatasets.value.filter((s) => s.id !== item.id)
-    savedDatasets.value = safeWriteLocal(savedKey(), nextList)
+    if (item?.backendId && auth.backendOnline) {
+      try {
+        await apiRequest(`/datasets/${item.backendId}`, { method: 'DELETE' })
+      } catch {
+        /* ignore */
+      }
+      savedDatasets.value = savedDatasets.value.filter((s) => s.id !== item.id)
+      if (backendDatasetId.value === item.backendId) {
+        backendDatasetId.value = ''
+        backendDatasetVersion.value = 0
+      }
+    } else {
+      const localOnly = savedDatasets.value.filter((s) => !s.backendId && s.id !== item.id)
+      const persisted = safeWriteLocal(savedKey(), localOnly)
+      const apiItems = savedDatasets.value.filter((s) => s.backendId)
+      savedDatasets.value = [...apiItems, ...persisted]
+    }
     if (activeSavedId.value === item.id) {
       activeSavedId.value = ''
       persistActive()
@@ -634,8 +876,11 @@ export const useDatasetStore = defineStore('dataset', () => {
   return {
     workspaceLabel,
     datasetId,
+    backendDatasetId,
+    backendDatasetVersion,
     datasetVersion,
     datasetName,
+    activeSampleId,
     tables,
     pendingSheets,
     cleansingLog,
@@ -659,6 +904,10 @@ export const useDatasetStore = defineStore('dataset', () => {
     dismissPendingSheet,
     loadSampleDataset,
     loadSampleById,
+    buildPlainTablesPayload,
+    syncToBackend,
+    runBackendAutoClean,
+    refreshBackendDatasets,
     clearWorkspace,
     setWorkspaceLabel,
     saveCurrentSnapshot,

@@ -259,81 +259,143 @@ export const useScheduleStore = defineStore('schedule', () => {
     }
     persistConfig()
 
-    // Try Backend API POST /api/jobs (aligned with Feature/Backend handoff) when online
-    if (auth.backendOnline && !forceLocal && dataset.datasetId && !dataset.datasetId.startsWith('ds-')) {
-      try {
-        pushActivity(
-          `เชื่อมต่อเซิร์ฟเวอร์ Backend (/api/jobs • กลยุทธ์ ${strategy.value})...`,
-          `Submitting ${strategy.value} job to Backend (/api/jobs)...`,
-        )
-        const idempotencyKey = createUuid()
-        const jobRes = await apiRequest('/jobs', {
-          method: 'POST',
-          headers: { 'Idempotency-Key': idempotencyKey },
-          body: {
-            datasetId: dataset.datasetId,
-            strategy: strategy.value,
-            seed: Number(seedValue.value) || 2026,
-            timeLimitSec: Number(timeLimitSec.value) || 15,
-            softConfig: softConfig.value,
-            customConstraints: customConstraints.value.filter((c) => c.enabled !== false),
-          },
-        })
+    // Try real Backend Python AI Solver via POST /api/jobs when Backend is online
+    // Note: Backend solver handles H1-H12 + S1-S3 + teacher_unavailability (including custom block_teacher).
+    // If frontend-only pin_section or block_group custom rules are active, run local constraint solver so they are strictly respected.
+    const enabledCustom = customConstraints.value.filter((c) => c.enabled !== false)
+    const hasFrontendOnlyCustom = enabledCustom.some((c) => c.type === 'pin_section' || c.type === 'block_group')
+    const extraTeacherBlocks = enabledCustom
+      .filter((c) => c.type === 'block_teacher')
+      .map((c) => ({
+        teacher_id: c.teacher_id,
+        day: c.day,
+        period: String(c.period),
+        reason: c.label || 'เงื่อนไขกำหนดเอง',
+      }))
 
-        const jobId = jobRes?.job?.id || jobRes?.jobId
-        if (jobId) {
+    if (auth.backendOnline && !forceLocal && !hasFrontendOnlyCustom) {
+      try {
+        currentStep.value = 1
+        pushActivity('กำลังบันทึก/ซิงก์ชุดข้อมูล 9 ตารางไปยังเซิร์ฟเวอร์ Backend...', 'Syncing 9-table dataset to Backend...')
+        const synced = await dataset.syncToBackend({
+          autoClean: false,
+          extraTeacherUnavailability: extraTeacherBlocks,
+        })
+        const remoteDatasetId = synced?.dataset?.id || dataset.backendDatasetId
+        if (remoteDatasetId) {
           currentStep.value = 2
-          pushActivity(`สร้างงานจัดตาราง #${jobId} แล้ว กำลังติดตามสถานะ...`, `Created job #${jobId}; polling status...`)
-          while (!cancelRequested) {
-            await new Promise((r) => setTimeout(r, 1500))
-            if (cancelRequested) {
-              await apiRequest(`/jobs/${jobId}/cancel`, { method: 'POST' }).catch(() => {})
-              stopClock()
-              jobStatus.value = 'cancelled'
-              pushActivity('ยกเลิกงานจัดตารางแล้ว', 'Solve job cancelled.')
-              return null
-            }
-            const pollRes = await apiRequest(`/jobs/${jobId}`)
-            const poll = pollRes?.job || pollRes
-            if (Array.isArray(poll?.agentTrace)) agentTrace.value = poll.agentTrace
-            if (poll?.status === 'running') currentStep.value = 3
-            if ((poll?.status === 'succeeded' || poll?.status === 'completed') && poll?.scheduleId) {
-              currentStep.value = 4
-              const schedRes = await apiRequest(`/schedules/${poll.scheduleId}`)
-              const sched = schedRes?.schedule || schedRes
-              const entries = sched?.entries || sched?.rows || []
-              const audit = auditSchedule(dataset.tables, entries, customConstraints.value, softConfig.value)
-              const resultObj = {
-                id: String(poll.scheduleId),
-                name: dataset.datasetName || 'ตารางสอนจาก Backend',
-                datasetId: dataset.datasetId,
-                datasetVersion: dataset.datasetVersion,
-                status: audit.valid ? (audit.totalSoftPenalty === 0 ? 'OPTIMAL' : 'FEASIBLE') : 'PARTIAL',
-                strategy: strategy.value,
-                seed: Number(seedValue.value) || 2026,
-                engine: 'backend',
-                createdAt: new Date().toISOString(),
-                durationMs: elapsedMs.value,
-                configSignature: currentConfigSignature.value,
-                customConstraintsSnapshot: JSON.parse(JSON.stringify(customConstraints.value.filter((c) => c.enabled !== false))),
-                entries,
-                audit,
-                agentTrace: agentTrace.value,
-                unplaced: [],
+          pushActivity(
+            `ส่งงานจัดตารางให้ Python AI Solver (/api/jobs • กลยุทธ์ ${strategy.value})...`,
+            `Enqueueing Python AI Solver (/api/jobs • strategy=${strategy.value})...`,
+          )
+          const idempotencyKey = createUuid()
+          const jobRes = await apiRequest('/jobs', {
+            method: 'POST',
+            headers: { 'Idempotency-Key': idempotencyKey },
+            body: {
+              datasetId: remoteDatasetId,
+              strategy: strategy.value,
+              seed: Number(seedValue.value) || 2026,
+              timeLimitSec: Number(timeLimitSec.value) || 15,
+              scheduleName: `${dataset.datasetName || dataset.workspaceLabel} (${strategy.value})`,
+            },
+            timeoutMs: 15000,
+          })
+
+          const jobId = jobRes?.job?.id || jobRes?.jobId
+          if (jobId) {
+            pushActivity(`สร้างงานจัดตาราง #${jobId.slice(0, 8)} แล้ว กำลังติดตามสถานะ...`, `Created job #${jobId.slice(0, 8)}; polling progress...`)
+            while (!cancelRequested) {
+              await new Promise((r) => setTimeout(r, 500))
+              if (cancelRequested) {
+                await apiRequest(`/jobs/${jobId}/cancel`, { method: 'POST' }).catch(() => {})
+                stopClock()
+                jobStatus.value = 'cancelled'
+                pushActivity('ยกเลิกงานจัดตารางบนเซิร์ฟเวอร์แล้ว', 'Backend solve job cancelled.')
+                return null
               }
-              activeSchedule.value = resultObj
-              scheduleUndoStack.value = []
-              currentStep.value = 5
-              stopClock()
-              jobStatus.value = 'succeeded'
-              persistActive()
-              return resultObj
-            }
-            if (poll?.status === 'failed' || poll?.status === 'cancelled') {
-              stopClock()
-              jobStatus.value = poll.status === 'cancelled' ? 'cancelled' : 'failed'
-              lastEngineError.value = poll?.error?.message || 'Backend solver failed'
-              return null
+              const pollRes = await apiRequest(`/jobs/${jobId}`, { timeoutMs: 8000 })
+              const poll = pollRes?.job || pollRes
+              if (Array.isArray(poll?.agentTrace) && poll.agentTrace.length > 0) {
+                agentTrace.value = poll.agentTrace
+              }
+              if (poll?.status === 'running') {
+                const pct = Number(poll?.progress?.pct || 0)
+                currentStep.value = pct >= 70 ? 4 : 3
+              }
+              if (poll?.status === 'infeasible') {
+                stopClock()
+                jobStatus.value = 'failed'
+                lastEngineError.value = 'INFEASIBLE'
+                const diags = Array.isArray(poll?.diagnostics) ? poll.diagnostics : []
+                lastFailureReasons.value = diags.map((d) => ({
+                  conflictsWith: [d.rule || d.code || 'H12'],
+                  titleTh: d.why || d.message || 'เงื่อนไขขัดแย้งไม่สามารถจัดตารางได้',
+                  titleEn: d.why || d.message || 'Infeasible constraints',
+                  detailTh: [d.where, d.howToFix].filter(Boolean).join(' • '),
+                  detailEn: [d.where, d.howToFix].filter(Boolean).join(' • '),
+                }))
+                pushActivity('Python Solver แจ้งว่าเงื่อนไขขัดแย้ง (INFEASIBLE)', 'Python Solver reported INFEASIBLE.')
+                activeSchedule.value = null
+                persistActive()
+                return null
+              }
+              if ((poll?.status === 'succeeded' || poll?.status === 'completed') && poll?.scheduleId) {
+                currentStep.value = 4
+                const schedRes = await apiRequest(`/schedules/${poll.scheduleId}`, { timeoutMs: 10000 })
+                const sched = schedRes?.schedule || schedRes
+                const entries = (sched?.entries || sched?.rows || []).map((e) => ({
+                  section_id: e.section_id,
+                  meeting_no: Number(e.meeting_no) || 1,
+                  day: e.day,
+                  start_period: Number(e.start_period) || 1,
+                  length: Number(e.length) || 1,
+                  room_id: e.room_id,
+                }))
+                const audit = auditSchedule(dataset.tables, entries, customConstraints.value, softConfig.value)
+                const resultObj = {
+                  id: String(poll.scheduleId),
+                  backendScheduleId: String(poll.scheduleId),
+                  version: Number(sched?.version || 1),
+                  name: sched?.name || dataset.datasetName || 'ตารางสอนจาก Python AI Solver',
+                  datasetId: remoteDatasetId,
+                  datasetVersion: dataset.backendDatasetVersion || dataset.datasetVersion,
+                  status: sched?.solverStatus || (audit.valid ? (audit.totalSoftPenalty === 0 ? 'OPTIMAL' : 'FEASIBLE') : 'PARTIAL'),
+                  strategy: strategy.value,
+                  seed: Number(seedValue.value) || 2026,
+                  engine: 'backend',
+                  createdAt: sched?.createdAt || new Date().toISOString(),
+                  durationMs: Number(poll?.solveTimeMs || elapsedMs.value),
+                  configSignature: currentConfigSignature.value,
+                  customConstraintsSnapshot: JSON.parse(JSON.stringify(enabledCustom)),
+                  entries,
+                  audit,
+                  backendValidation: sched?.validation || poll?.validationSummary || null,
+                  agentTrace: sched?.agentTrace || poll?.agentTrace || [],
+                  unplaced: [],
+                  movedKeys: [],
+                }
+                activeSchedule.value = resultObj
+                agentTrace.value = resultObj.agentTrace
+                scheduleUndoStack.value = []
+                currentStep.value = 5
+                stopClock()
+                elapsedMs.value = resultObj.durationMs
+                jobStatus.value = 'succeeded'
+                pushActivity(
+                  `Python AI Solver เสร็จสิ้นใน ${(resultObj.durationMs / 1000).toFixed(2)} วินาที • สถานะ ${resultObj.status} (Hard ชน ${audit.totalHardViolations} ข้อ)`,
+                  `Python AI Solver finished in ${(resultObj.durationMs / 1000).toFixed(2)}s • ${resultObj.status} (${audit.totalHardViolations} hard conflicts)`,
+                )
+                persistActive()
+                refreshBackendSchedules().catch(() => {})
+                return resultObj
+              }
+              if (poll?.status === 'failed' || poll?.status === 'cancelled') {
+                stopClock()
+                jobStatus.value = poll.status === 'cancelled' ? 'cancelled' : 'failed'
+                lastEngineError.value = poll?.error?.message || 'Backend solver failed'
+                return null
+              }
             }
           }
         }
@@ -345,8 +407,28 @@ export const useScheduleStore = defineStore('schedule', () => {
           pushActivity('เซิร์ฟเวอร์ใช้เวลาเกินกำหนด (TIMEOUT) — กดใช้โหมดจัดตารางในเบราว์เซอร์ได้ทันที', 'Server timed out — use Fast Browser Fallback.')
           return null
         }
+        if (err?.status === 422 && err?.code === 'DATASET_VALIDATION_FAILED') {
+          stopClock()
+          jobStatus.value = 'failed'
+          lastEngineError.value = 'DATASET_VALIDATION_FAILED'
+          const errs = err?.details?.errors || []
+          lastFailureReasons.value = errs.slice(0, 10).map((e) => ({
+            conflictsWith: [e.code || 'VALIDATE'],
+            titleTh: `${e.sheet || ''} แถว ${e.row || '-'}: ${e.message || 'ข้อมูลไม่ถูกต้อง'}`,
+            titleEn: `${e.sheet || ''} row ${e.row || '-'}: ${e.message || 'Invalid data'}`,
+            detailTh: 'กรุณาไปที่หน้า Validate แล้วกด Auto-Clean ก่อนจัดตารางบน Backend',
+            detailEn: 'Open Validate and run Auto-Clean before solving on Backend.',
+          }))
+          pushActivity('ข้อมูลยังมีข้อผิดพลาดใน Backend กรุณากด Auto-Clean ในหน้า Validate ก่อน', 'Backend validation rejected dirty data; run Auto-Clean in Validate.')
+          return null
+        }
         pushActivity('สลับมาใช้ตัวจัดตารางบนเบราว์เซอร์อัตโนมัติ...', 'Switching to local browser solver...')
       }
+    } else if (hasFrontendOnlyCustom && auth.backendOnline && !forceLocal) {
+      pushActivity(
+        'พบเงื่อนไขกำหนดเอง (ปักหมุดตอนเรียน/ล็อกกลุ่ม) — ใช้ตัวจัดตารางในเบราว์เซอร์เพื่อบังคับเงื่อนไขกำหนดเองทุกข้อ',
+        'Custom pin/group rules detected — using local constraint solver to enforce all custom rules.',
+      )
     }
 
     // Fast Browser Fallback Solver (H1-H12 + S1-S3 + Custom Constraints + Strategy)
@@ -437,8 +519,54 @@ export const useScheduleStore = defineStore('schedule', () => {
     persistActive()
   }
 
-  function undoScheduleEdit() {
+  async function commitEntryMove({ section_id, meeting_no, day, start_period, room_id, nextEntries, movedKey = '' }) {
+    if (activeSchedule.value?.backendScheduleId && auth.backendOnline) {
+      try {
+        const res = await apiRequest(`/schedules/${activeSchedule.value.backendScheduleId}/entries`, {
+          method: 'PATCH',
+          body: {
+            section_id,
+            meeting_no: Number(meeting_no),
+            day,
+            start_period: Number(start_period),
+            room_id,
+            dryRun: false,
+            expectedVersion: Number(activeSchedule.value.version || 1),
+          },
+          timeoutMs: 8000,
+        })
+        if (res?.schedule?.version) {
+          activeSchedule.value = {
+            ...activeSchedule.value,
+            version: Number(res.schedule.version),
+            backendValidation: res.validation || activeSchedule.value.backendValidation,
+          }
+        }
+      } catch (err) {
+        if (err?.status === 422 || err?.status === 409) {
+          throw err
+        }
+      }
+    }
+    applyScheduleEntriesMutation(nextEntries, movedKey)
+  }
+
+  async function undoScheduleEdit() {
     if (!activeSchedule.value || scheduleUndoStack.value.length === 0) return false
+    if (activeSchedule.value?.backendScheduleId && auth.backendOnline) {
+      try {
+        const res = await apiRequest(`/schedules/${activeSchedule.value.backendScheduleId}/undo`, {
+          method: 'POST',
+          body: { expectedVersion: Number(activeSchedule.value.version || 1) },
+          timeoutMs: 8000,
+        })
+        if (res?.schedule?.version) {
+          activeSchedule.value.version = Number(res.schedule.version)
+        }
+      } catch {
+        /* still pop local undo stack cleanly */
+      }
+    }
     const prev = scheduleUndoStack.value.pop()
     const audit = auditSchedule(
       dataset.tables,
@@ -455,6 +583,26 @@ export const useScheduleStore = defineStore('schedule', () => {
     }
     persistActive()
     return true
+  }
+
+  async function refreshBackendSchedules() {
+    if (!auth.backendOnline || !auth.user) return
+    try {
+      const res = await apiRequest('/schedules', { timeoutMs: 5000 })
+      const apiList = Array.isArray(res?.schedules) ? res.schedules : []
+      const mappedApi = apiList.map((s) => ({
+        id: s.id,
+        backendId: s.id,
+        datasetId: s.datasetId,
+        name: s.name,
+        meta: `${s.solverStatus || 'FEASIBLE'} • ${s.strategy || 'agentic'} • Q:${s.kpis?.qualityScore ?? '-'} • Cloud`,
+        savedAt: s.updatedAt ? new Date(s.updatedAt).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' }) : '',
+      }))
+      const localOnly = savedSchedules.value.filter((i) => !i.backendId)
+      savedSchedules.value = [...mappedApi, ...localOnly]
+    } catch {
+      /* keep local list */
+    }
   }
 
   function saveScheduleSnapshot(name) {
@@ -478,8 +626,54 @@ export const useScheduleStore = defineStore('schedule', () => {
     return snap
   }
 
-  function loadSavedSchedule(item) {
+  async function loadSavedSchedule(item) {
     hydrateForAccount()
+    if (item?.backendId && auth.backendOnline) {
+      try {
+        const res = await apiRequest(`/schedules/${item.backendId}`, { timeoutMs: 8000 })
+        const sched = res?.schedule
+        if (sched?.entries) {
+          if (sched.datasetId && dataset.backendDatasetId !== sched.datasetId) {
+            await dataset.loadSavedSnapshot({ backendId: sched.datasetId })
+          }
+          const entries = sched.entries.map((e) => ({
+            section_id: e.section_id,
+            meeting_no: Number(e.meeting_no) || 1,
+            day: e.day,
+            start_period: Number(e.start_period) || 1,
+            length: Number(e.length) || 1,
+            room_id: e.room_id,
+          }))
+          const audit = auditSchedule(dataset.tables, entries, customConstraints.value, softConfig.value)
+          activeSchedule.value = {
+            id: sched.id,
+            backendScheduleId: sched.id,
+            version: Number(sched.version || 1),
+            name: sched.name,
+            datasetId: sched.datasetId,
+            datasetVersion: sched.datasetVersion,
+            status: sched.solverStatus || (audit.valid ? 'FEASIBLE' : 'PARTIAL'),
+            strategy: sched.strategy || 'agentic',
+            seed: Number(sched.seed || 2026),
+            engine: 'backend',
+            createdAt: sched.createdAt,
+            durationMs: Number(sched.solveTimeMs || 0),
+            entries,
+            audit,
+            agentTrace: sched.agentTrace || [],
+            movedKeys: [],
+          }
+          activeSavedScheduleId.value = sched.id
+          scheduleUndoStack.value = []
+          jobStatus.value = 'succeeded'
+          persistActive()
+          return true
+        }
+      } catch {
+        return false
+      }
+    }
+
     const found = savedSchedules.value.find((s) => s.id === item.id)
     if (!found?.schedule) return false
     if (found.embeddedTables) {
@@ -495,12 +689,21 @@ export const useScheduleStore = defineStore('schedule', () => {
     return true
   }
 
-  function deleteSavedSchedule(item) {
+  async function deleteSavedSchedule(item) {
     hydrateForAccount()
-    savedSchedules.value = safeSaveList(
-      savedKey(),
-      savedSchedules.value.filter((s) => s.id !== item.id),
-    )
+    if (item?.backendId && auth.backendOnline) {
+      try {
+        await apiRequest(`/schedules/${item.backendId}`, { method: 'DELETE' })
+      } catch {
+        /* ignore */
+      }
+      savedSchedules.value = savedSchedules.value.filter((s) => s.id !== item.id)
+    } else {
+      const localOnly = savedSchedules.value.filter((s) => !s.backendId && s.id !== item.id)
+      const persisted = safeSaveList(savedKey(), localOnly)
+      const apiItems = savedSchedules.value.filter((s) => s.backendId)
+      savedSchedules.value = [...apiItems, ...persisted]
+    }
     if (activeSavedScheduleId.value === item.id) {
       activeSavedScheduleId.value = ''
       persistActive()
@@ -519,21 +722,50 @@ export const useScheduleStore = defineStore('schedule', () => {
     const runSeed = Number(seedValue.value) || 2026
 
     try {
-      if (auth.backendOnline && dataset.datasetId && !dataset.datasetId.startsWith('ds-')) {
+      if (auth.backendOnline) {
         try {
-          const apiRes = await apiRequest('/benchmarks/compare', {
-            method: 'POST',
-            body: { datasetId: dataset.datasetId, seed: runSeed, includeCsp: true },
-            timeoutMs: 30000,
-          })
-          if (apiRes?.results || Array.isArray(apiRes?.runs)) {
-            benchmarkResult.value = {
-              source: 'backend',
-              seed: runSeed,
-              ranAt: new Date().toISOString(),
-              runs: apiRes.results || apiRes.runs,
+          const synced = await dataset.syncToBackend({ autoClean: false })
+          const remoteDatasetId = synced?.dataset?.id || dataset.backendDatasetId
+          if (remoteDatasetId) {
+            const apiRes = await apiRequest('/benchmarks/compare', {
+              method: 'POST',
+              body: {
+                datasetId: remoteDatasetId,
+                seed: runSeed,
+                timeLimitSec: Number(timeLimitSec.value) || 15,
+                includeCsp: true,
+              },
+              timeoutMs: 45000,
+            })
+            if (apiRes?.runs && typeof apiRes.runs === 'object') {
+              const rawList = Array.isArray(apiRes.runs) ? apiRes.runs : Object.values(apiRes.runs)
+              const normalized = rawList.map((r) => ({
+                strategy: r.strategy,
+                status: r.solverStatus || r.status || (r.valid ? 'FEASIBLE' : 'FAILED'),
+                hardViolations: r.totalHardViolations ?? 0,
+                s1Gaps: r.kpis?.s1_groupIdleGaps ?? 0,
+                s2Imbalance: r.kpis?.s2_teacherDailySpread ?? 0,
+                s3Over7Days: r.kpis?.s3_groupOver7Days ?? 0,
+                softPenalty: r.kpis?.softPenalty ?? 0,
+                qualityScore: r.kpis?.qualityScore ?? null,
+                durationMs: r.wallTimeMs ?? r.solveTimeMs ?? 0,
+              }))
+              const sorted = [...normalized].sort(
+                (a, b) =>
+                  a.hardViolations - b.hardViolations ||
+                  a.softPenalty - b.softPenalty ||
+                  a.durationMs - b.durationMs,
+              )
+              benchmarkResult.value = {
+                source: 'backend',
+                seed: runSeed,
+                ranAt: new Date().toISOString(),
+                winnerStrategy: sorted[0]?.strategy || 'agentic',
+                comparison: apiRes.comparison || null,
+                runs: normalized,
+              }
+              return benchmarkResult.value
             }
-            return benchmarkResult.value
           }
         } catch {
           /* fallback to local 3-strategy benchmark */
@@ -618,7 +850,9 @@ export const useScheduleStore = defineStore('schedule', () => {
     runGeneration,
     runBenchmarkCompare,
     applyScheduleEntriesMutation,
+    commitEntryMove,
     undoScheduleEdit,
+    refreshBackendSchedules,
     saveScheduleSnapshot,
     loadSavedSchedule,
     deleteSavedSchedule,

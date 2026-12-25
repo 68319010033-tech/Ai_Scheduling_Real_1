@@ -120,12 +120,18 @@ export async function checkBackendHealth() {
   try {
     const res = await apiRequest('/health', { retryOnAuth: false, timeoutMs: 2500 })
     const latencyMs = Math.round(performance.now() - start)
-    if (res && res.ok) {
-      return { status: 'ready', latencyMs, detail: res }
+    if (res && (res.ok || res.status === 'ok')) {
+      return {
+        status: 'ready',
+        latencyMs,
+        dbAdapter: res.dbAdapter || 'memory',
+        queue: res.queue || null,
+        detail: res,
+      }
     }
-    return { status: 'attention', latencyMs, detail: res }
+    return { status: 'attention', latencyMs, dbAdapter: '', detail: res }
   } catch {
-    return { status: 'unavailable', latencyMs: null, detail: null }
+    return { status: 'unavailable', latencyMs: null, dbAdapter: '', detail: null }
   }
 }
 

@@ -31,6 +31,7 @@ const schedule = useScheduleStore()
 
 const healthStatus = ref('checking') // 'checking' | 'ready' | 'attention' | 'unavailable'
 const healthLatency = ref(null)
+const healthAdapter = ref('')
 const termInput = ref(dataset.workspaceLabel)
 const backupInputRef = ref(null)
 const modalRef = ref(null)
@@ -179,6 +180,7 @@ async function refreshHealth() {
   const res = await checkBackendHealth()
   healthStatus.value = res.status
   healthLatency.value = res.latencyMs
+  healthAdapter.value = res.dbAdapter || ''
 }
 
 function saveTermLabel() {
@@ -513,7 +515,7 @@ onMounted(() => {
             <span>
               {{
                 healthStatus === 'ready'
-                  ? tr(`พร้อมใช้งาน (${healthLatency} ms)`, `Ready (${healthLatency} ms)`)
+                  ? tr(`พร้อมใช้งาน (${healthAdapter || 'api'} • ${healthLatency} ms)`, `Ready (${healthAdapter || 'api'} • ${healthLatency} ms)`)
                   : healthStatus === 'attention'
                     ? tr('ต้องตรวจสอบเซิร์ฟเวอร์', 'Needs Attention')
                     : healthStatus === 'checking'

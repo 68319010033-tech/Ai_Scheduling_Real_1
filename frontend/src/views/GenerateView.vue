@@ -748,6 +748,21 @@ onMounted(() => {
           </button>
         </div>
 
+        <div
+          v-if="schedule.benchmarkResult?.comparison"
+          class="flex flex-wrap items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-primary-900"
+        >
+          <Trophy class="size-4 text-amber-600" />
+          <span>
+            {{
+              tr(
+                `Agentic AI เทียบ Greedy: คะแนนคุณภาพ +${schedule.benchmarkResult.comparison.qualityScoreGain} • ลดคาบว่าง S1 ลง ${schedule.benchmarkResult.comparison.s1GapReduction} คาบ • ลดการกระจายครู S2 ลง ${schedule.benchmarkResult.comparison.s2SpreadReduction}`,
+                `Agentic vs Greedy: Quality +${schedule.benchmarkResult.comparison.qualityScoreGain} • S1 Gaps -${schedule.benchmarkResult.comparison.s1GapReduction} • S2 Spread -${schedule.benchmarkResult.comparison.s2SpreadReduction}`,
+              )
+            }}
+          </span>
+        </div>
+
         <div v-if="schedule.benchmarkResult?.runs?.length" class="overflow-x-auto rounded-xl border border-slate-200">
           <table class="font-table w-full border-collapse text-left text-xs">
             <thead class="bg-slate-50">
@@ -758,7 +773,7 @@ onMounted(() => {
                 <th class="px-3 py-2.5 text-center font-bold">{{ tr('คาบว่าง S1', 'S1 Gaps') }}</th>
                 <th class="px-3 py-2.5 text-center font-bold">{{ tr('สมดุลครู S2', 'S2 Load') }}</th>
                 <th class="px-3 py-2.5 text-center font-bold">{{ tr('เกิน 7 คาบ S3', 'S3 >7') }}</th>
-                <th class="px-3 py-2.5 text-center font-bold">{{ tr('คะแนนปรับรวม', 'Soft Penalty') }}</th>
+                <th class="px-3 py-2.5 text-center font-bold">{{ tr('คะแนนปรับ / คุณภาพ', 'Penalty / Quality') }}</th>
                 <th class="px-3 py-2.5 text-right font-bold">{{ tr('เวลา (ms)', 'Time (ms)') }}</th>
               </tr>
             </thead>
@@ -787,7 +802,10 @@ onMounted(() => {
                 <td class="px-3 py-2.5 text-center tabular-nums">{{ row.s1Gaps }}</td>
                 <td class="px-3 py-2.5 text-center tabular-nums">{{ row.s2Imbalance }}</td>
                 <td class="px-3 py-2.5 text-center tabular-nums">{{ row.s3Over7Days }}</td>
-                <td class="px-3 py-2.5 text-center font-bold tabular-nums text-primary-900">{{ row.softPenalty }}</td>
+                <td class="px-3 py-2.5 text-center font-bold tabular-nums text-primary-900">
+                  {{ row.softPenalty }}
+                  <span v-if="row.qualityScore !== null && row.qualityScore !== undefined" class="ml-1 text-emerald-700">({{ row.qualityScore }}/100)</span>
+                </td>
                 <td class="px-3 py-2.5 text-right tabular-nums text-slate-600">{{ row.durationMs }} ms</td>
               </tr>
             </tbody>

@@ -28,10 +28,13 @@ import { downloadCsvFile } from '../lib/csv'
 import { tr } from '../lib/preferences'
 import { CANONICAL_DAYS, CANONICAL_ROOM_TYPES, TABLE_SCHEMAS } from '../lib/schema'
 import { validateDatasetTables } from '../lib/validate'
+import { useAuth } from '../stores/auth'
 import { useDatasetStore } from '../stores/dataset'
 
 const PAGE_SIZE = 100
+const auth = useAuth()
 const dataset = useDatasetStore()
+const backendCleaning = ref(false)
 
 const activeTableKey = ref('sections')
 const issueTab = ref('auto') // 'auto' | 'manual' | 'warnings'
@@ -225,10 +228,34 @@ function downloadCleansingLogCsv() {
   downloadCsvFile('CLEANSING_LOG.csv', columns, dataset.cleansingLog)
 }
 
-function handleSaveCleanedDataset() {
+async function handleBackendAutoClean() {
+  if (!auth.backendOnline || backendCleaning.value) return
+  backendCleaning.value = true
+  try {
+    const res = await dataset.runBackendAutoClean()
+    runValidation(true)
+    const count = res?.summary?.totalFixesApplied ?? 0
+    await modalRef.value?.notify(
+      tr(
+        `Backend Auto-Clean แก้ไขข้อมูลสำเร็จ ${count} รายการ (exact: ${res?.summary?.fixesByConfidence?.exact ?? 0}, inferred: ${res?.summary?.fixesByConfidence?.inferred ?? 0}, estimated: ${res?.summary?.fixesByConfidence?.estimated ?? 0})`,
+        `Backend Auto-Clean applied ${count} fix(es) (exact: ${res?.summary?.fixesByConfidence?.exact ?? 0}, inferred: ${res?.summary?.fixesByConfidence?.inferred ?? 0}, estimated: ${res?.summary?.fixesByConfidence?.estimated ?? 0}).`,
+      ),
+      { title: tr('ทำความสะอาดข้อมูลเสร็จสิ้น', 'Auto-Clean Completed'), tone: 'primary' },
+    )
+  } catch (err) {
+    await modalRef.value?.notify(
+      err?.message || tr('ไม่สามารถเรียก Backend Auto-Clean ได้', 'Backend Auto-Clean failed.'),
+      { title: tr('เกิดข้อผิดพลาด', 'Error'), tone: 'error' },
+    )
+  } finally {
+    backendCleaning.value = false
+  }
+}
+
+async function handleSaveCleanedDataset() {
   const name = saveCleanName.value.trim()
   if (!name) return
-  const saved = dataset.saveCurrentSnapshot(name)
+  const saved = await dataset.saveCurrentSnapshot(name)
   if (saved) {
     saveCleanName.value = ''
     modalRef.value?.notify(
@@ -238,11 +265,11 @@ function handleSaveCleanedDataset() {
   }
 }
 
-function handleLoadSavedDataset(event) {
+async function handleLoadSavedDataset(event) {
   const id = event.target?.value
   if (!id) return
   const found = dataset.savedDatasets.find((s) => s.id === id)
-  if (found && dataset.loadSavedSnapshot(found)) {
+  if (found && (await dataset.loadSavedSnapshot(found))) {
     runValidation(false)
   }
 }
@@ -410,8 +437,9 @@ onMounted(() => {
             </button>
           </div>
 
-          <div v-if="autoFixIssues.length > 0" class="flex flex-wrap items-center gap-2">
+          <div v-if="autoFixIssues.length > 0 || (auth.backendOnline && validation.errors.length > 0)" class="flex flex-wrap items-center gap-2">
             <button
+              v-if="autoFixIssues.length > 0"
               type="button"
               class="btn-ghost min-h-9 px-3 py-1.5 text-xs"
               :disabled="selectedSuggestionIds.length === 0"
@@ -419,9 +447,24 @@ onMounted(() => {
             >
               <span>{{ tr(`ยืนยันแก้เฉพาะที่เลือก (${selectedSuggestionIds.length})`, `Apply Selected (${selectedSuggestionIds.length})`) }}</span>
             </button>
-            <button type="button" class="btn min-h-9 px-3.5 py-1.5 text-xs" @click="handleAutoFixAll">
+            <button
+              v-if="autoFixIssues.length > 0"
+              type="button"
+              class="btn min-h-9 px-3.5 py-1.5 text-xs"
+              @click="handleAutoFixAll"
+            >
               <Wand2 class="size-3.5" />
               <span>{{ tr(`แก้อัตโนมัติทั้งหมด (${autoFixIssues.length})`, `Auto-Fix All (${autoFixIssues.length})`) }}</span>
+            </button>
+            <button
+              v-if="auth.backendOnline && validation.errors.length > 0"
+              type="button"
+              class="btn-ghost min-h-9 border-emerald-300 bg-emerald-50 px-3.5 py-1.5 text-xs text-primary-900"
+              :disabled="backendCleaning"
+              @click="handleBackendAutoClean"
+            >
+              <Sparkles class="size-3.5 text-primary-700" />
+              <span>{{ backendCleaning ? tr('กำลังทำ Backend Auto-Clean...', 'Running Backend Auto-Clean...') : tr('Backend Auto-Clean (รวมแก้ FK/ความจุ)', 'Backend Auto-Clean (Full Repair)') }}</span>
             </button>
           </div>
         </div>

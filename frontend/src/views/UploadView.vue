@@ -219,8 +219,8 @@ async function handleRestoreJson(event) {
   }
 }
 
-function handleSaveSnapshot(name) {
-  const saved = dataset.saveCurrentSnapshot(name)
+async function handleSaveSnapshot(name) {
+  const saved = await dataset.saveCurrentSnapshot(name)
   if (saved) {
     modalRef.value?.notify(
       tr(`บันทึกชุดข้อมูล '${saved.name}' ลงคลังเรียบร้อยแล้ว`, `Saved '${saved.name}' to your dataset library.`),
@@ -229,8 +229,8 @@ function handleSaveSnapshot(name) {
   }
 }
 
-function handleLoadSnapshot(item) {
-  const ok = dataset.loadSavedSnapshot(item)
+async function handleLoadSnapshot(item) {
+  const ok = await dataset.loadSavedSnapshot(item)
   if (ok) {
     feedback.value = {
       type: 'success',
@@ -242,6 +242,7 @@ function handleLoadSnapshot(item) {
 
 onMounted(() => {
   dataset.hydrateForAccount()
+  dataset.refreshBackendDatasets()
 })
 </script>
 
