@@ -464,10 +464,10 @@ onBeforeUnmount(() => {
               v-else-if="cell.type === 'blocked'"
               class="h-[74px] border p-1 align-middle text-[10px] font-semibold"
               :class="[
-                displayMode === 'formal' || capturingPng
-                  ? 'border-black bg-slate-100 text-black'
-                  : movingEntry && cell.evalInfo && !cell.evalInfo.valid
-                    ? 'border-red-300 bg-red-50 text-red-700'
+                !capturingPng && movingEntry && cell.evalInfo && !cell.evalInfo.valid
+                  ? 'tt-drop-invalid border-red-300 bg-red-50 text-red-700'
+                  : displayMode === 'formal' || capturingPng
+                    ? 'border-black bg-slate-100 text-black'
                     : 'border-slate-300 bg-slate-100 text-slate-600',
               ]"
             >
@@ -481,14 +481,14 @@ onBeforeUnmount(() => {
               :data-slot-valid="movingEntry && cell.evalInfo?.valid ? 'true' : 'false'"
               class="h-[74px] border p-1 align-middle transition-colors"
               :class="[
-                displayMode === 'formal' || capturingPng
-                  ? 'border-black bg-white'
-                  : movingEntry && isSlotInHoveredPreview(day, cell.period)
-                    ? 'tt-drop-hover cursor-pointer border-2 border-emerald-700 bg-emerald-300 text-emerald-950 ring-2 ring-emerald-500 ring-inset'
-                    : movingEntry && cell.evalInfo?.valid
-                      ? 'tt-drop-valid cursor-pointer border-2 border-emerald-500 bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
-                      : movingEntry && cell.evalInfo && !cell.evalInfo.valid
-                        ? 'border-red-300 bg-red-50 text-red-700'
+                !capturingPng && movingEntry && isSlotInHoveredPreview(day, cell.period)
+                  ? 'tt-drop-hover cursor-pointer border-2 border-emerald-700 bg-emerald-300 text-emerald-950 ring-2 ring-emerald-500 ring-inset'
+                  : !capturingPng && movingEntry && cell.evalInfo?.valid
+                    ? 'tt-drop-valid cursor-pointer border-2 border-emerald-500 bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
+                    : !capturingPng && movingEntry && cell.evalInfo && !cell.evalInfo.valid
+                      ? 'tt-drop-invalid border-red-300 bg-red-50 text-red-700'
+                      : displayMode === 'formal' || capturingPng
+                        ? 'border-black bg-white'
                         : isCustomBlockedSlot(day, cell.period)
                           ? 'border-red-400 bg-red-50 text-red-700'
                           : 'border-slate-300 bg-white',
@@ -583,10 +583,10 @@ onBeforeUnmount(() => {
               v-else-if="cell.type === 'blocked'"
               class="h-[74px] border p-1 align-middle text-[10px] font-semibold"
               :class="[
-                displayMode === 'formal' || capturingPng
-                  ? 'border-black bg-slate-100 text-black'
-                  : movingEntry && cell.evalInfo && !cell.evalInfo.valid
-                    ? 'border-red-300 bg-red-50 text-red-700'
+                !capturingPng && movingEntry && cell.evalInfo && !cell.evalInfo.valid
+                  ? 'tt-drop-invalid border-red-300 bg-red-50 text-red-700'
+                  : displayMode === 'formal' || capturingPng
+                    ? 'border-black bg-slate-100 text-black'
                     : 'border-slate-300 bg-slate-100 text-slate-600',
               ]"
             >
@@ -600,14 +600,14 @@ onBeforeUnmount(() => {
               :data-slot-valid="movingEntry && cell.evalInfo?.valid ? 'true' : 'false'"
               class="h-[74px] border p-1 align-middle transition-colors"
               :class="[
-                displayMode === 'formal' || capturingPng
-                  ? 'border-black bg-white'
-                  : movingEntry && isSlotInHoveredPreview(day, cell.period)
-                    ? 'tt-drop-hover cursor-pointer border-2 border-emerald-700 bg-emerald-300 text-emerald-950 ring-2 ring-emerald-500 ring-inset'
-                    : movingEntry && cell.evalInfo?.valid
-                      ? 'tt-drop-valid cursor-pointer border-2 border-emerald-500 bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
-                      : movingEntry && cell.evalInfo && !cell.evalInfo.valid
-                        ? 'border-red-300 bg-red-50 text-red-700'
+                !capturingPng && movingEntry && isSlotInHoveredPreview(day, cell.period)
+                  ? 'tt-drop-hover cursor-pointer border-2 border-emerald-700 bg-emerald-300 text-emerald-950 ring-2 ring-emerald-500 ring-inset'
+                  : !capturingPng && movingEntry && cell.evalInfo?.valid
+                    ? 'tt-drop-valid cursor-pointer border-2 border-emerald-500 bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
+                    : !capturingPng && movingEntry && cell.evalInfo && !cell.evalInfo.valid
+                      ? 'tt-drop-invalid border-red-300 bg-red-50 text-red-700'
+                      : displayMode === 'formal' || capturingPng
+                        ? 'border-black bg-white'
                         : isCustomBlockedSlot(day, cell.period)
                           ? 'border-red-400 bg-red-50 text-red-700'
                           : 'border-slate-300 bg-white',
@@ -653,6 +653,24 @@ onBeforeUnmount(() => {
 </template>
 
 <style>
+.timetable-formal .tt-drop-valid {
+  background-color: #d1fae5 !important;
+  border-color: #10b981 !important;
+  color: #064e3b !important;
+}
+
+.timetable-formal .tt-drop-hover {
+  background-color: #6ee7b7 !important;
+  border-color: #047857 !important;
+  color: #022c22 !important;
+}
+
+.timetable-formal .tt-drop-invalid {
+  background-color: #fef2f2 !important;
+  border-color: #fca5a5 !important;
+  color: #b91c1c !important;
+}
+
 :root[data-theme="dark"] .tt-drop-valid {
   background-color: rgba(16, 185, 129, 0.24) !important;
   border-color: #34d399 !important;
@@ -663,5 +681,29 @@ onBeforeUnmount(() => {
   background-color: rgba(16, 185, 129, 0.45) !important;
   border-color: #6ee7b7 !important;
   color: #ecfdf5 !important;
+}
+
+:root[data-theme="dark"] .tt-drop-invalid {
+  background-color: rgba(239, 68, 68, 0.16) !important;
+  border-color: rgba(248, 113, 113, 0.45) !important;
+  color: #fca5a5 !important;
+}
+
+:root[data-theme="dark"] .timetable-formal .tt-drop-valid {
+  background-color: #d1fae5 !important;
+  border-color: #10b981 !important;
+  color: #064e3b !important;
+}
+
+:root[data-theme="dark"] .timetable-formal .tt-drop-hover {
+  background-color: #6ee7b7 !important;
+  border-color: #047857 !important;
+  color: #022c22 !important;
+}
+
+:root[data-theme="dark"] .timetable-formal .tt-drop-invalid {
+  background-color: #fef2f2 !important;
+  border-color: #fca5a5 !important;
+  color: #b91c1c !important;
 }
 </style>
