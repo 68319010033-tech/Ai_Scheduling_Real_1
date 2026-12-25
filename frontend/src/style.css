@@ -1,0 +1,380 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Noto Sans Thai", "Leelawadee UI", system-ui, sans-serif;
+  --font-table: "Sarabun", "Noto Sans Thai", system-ui, sans-serif;
+  --color-primary-50: #ecfdf5;
+  --color-primary-100: #d1fae5;
+  --color-primary-600: #059669;
+  --color-primary-700: #047857;
+  --color-primary-800: #065f46;
+  --color-primary-900: #064e3b;
+}
+
+::selection {
+  background: #a7f3d0;
+  color: #064e3b;
+}
+
+:root[data-theme="dark"] ::selection {
+  background: #065f46;
+  color: #ecfdf5;
+}
+
+body {
+  font-family: var(--font-sans);
+  background: #f4f8f6;
+  color: #1e293b;
+  line-height: 1.7;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+h1, h2, h3 {
+  color: var(--color-primary-900);
+  line-height: 1.35;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-primary-700);
+  outline-offset: 4px;
+}
+
+/* Prevent duplicate password eye icons on Windows / Edge */
+input[type="password"]::-ms-reveal,
+input[type="password"]::-ms-clear {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+.card {
+  @apply rounded-2xl border border-slate-200 bg-white p-5 shadow-sm;
+}
+
+.btn {
+  @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-primary-700 px-4 py-2.5 font-semibold text-white hover:bg-primary-800 disabled:cursor-not-allowed disabled:opacity-45;
+}
+
+.btn-ghost {
+  @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40;
+}
+
+/* Shared workspace primitives */
+.workspace {
+  max-width: 1600px;
+  margin-inline: auto;
+  min-width: 0;
+}
+
+.workflow-header {
+  @apply mb-5;
+}
+
+.workspace .card {
+  @apply rounded-2xl border-slate-200 shadow-[0_2px_8px_rgba(15,23,42,0.04)];
+}
+
+.workspace .btn,
+.workspace .btn-ghost {
+  @apply min-h-11 rounded-xl text-sm transition-colors;
+}
+
+.workspace input:not([type="checkbox"]):not([type="file"]),
+.workspace select,
+.workspace textarea {
+  @apply focus:border-primary-600;
+}
+
+.workspace .section-label {
+  @apply text-xs font-bold tracking-wider uppercase text-primary-700;
+}
+
+.workspace .metric {
+  @apply rounded-2xl border border-slate-200 bg-white p-4 sm:p-5;
+}
+
+.workspace .metric-value {
+  @apply mt-2 text-3xl font-bold tabular-nums tracking-tight;
+}
+
+.workspace .action-bar {
+  @apply mt-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5;
+}
+
+.workspace .empty-state {
+  @apply mt-4 rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center sm:p-12;
+}
+
+.workspace .icon-tile {
+  @apply inline-flex size-11 shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-700;
+}
+
+.workspace .status-chip {
+  @apply inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold;
+}
+
+.font-table {
+  font-family: var(--font-table);
+}
+
+/* ============================================================================
+   Dark Mode — High-contrast forest-charcoal surfaces; print/formal stay white.
+   IMPORTANT: Never put :global(:root[data-theme="dark"]) inside <style scoped>
+   in Vue SFCs; keep dark overrides here or in unscoped <style> blocks.
+   ============================================================================ */
+:root[data-theme="dark"] {
+  --pref-track-bg: #182724;
+  --pref-border: #2c433d;
+  --pref-muted: #cbd5e1;
+  --pref-btn-bg: #182724;
+  --pref-btn-hover: #213631;
+  --pref-text: #f1f5f9;
+}
+
+:root[data-theme="dark"] body {
+  background: #0b1412;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] h1,
+:root[data-theme="dark"] h2,
+:root[data-theme="dark"] h3 {
+  color: #d1fae5;
+}
+
+:root[data-theme="dark"] :focus-visible {
+  outline-color: #34d399;
+}
+
+:root[data-theme="dark"] .card,
+:root[data-theme="dark"] .workspace .card,
+:root[data-theme="dark"] .workspace .metric,
+:root[data-theme="dark"] .workspace .action-bar,
+:root[data-theme="dark"] .workspace .empty-state,
+:root[data-theme="dark"] .auth-panel,
+:root[data-theme="dark"] dialog {
+  background-color: #13201d;
+  border-color: #273c37;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] dialog::backdrop {
+  background: rgba(2, 6, 23, 0.72);
+}
+
+:root[data-theme="dark"] .bg-white:not(.paper-surface):not(.hero-primary-btn):not(.formal-sheet):not(.timetable-formal) {
+  background-color: #13201d;
+}
+
+:root[data-theme="dark"] .bg-slate-50 {
+  background-color: #192925;
+}
+
+:root[data-theme="dark"] .bg-slate-100 {
+  background-color: #1e312c;
+}
+
+:root[data-theme="dark"] .hover\:bg-slate-50:hover,
+:root[data-theme="dark"] .hover\:bg-slate-100:hover,
+:root[data-theme="dark"] .hover\:bg-slate-200:hover {
+  background-color: #233833;
+}
+
+:root[data-theme="dark"] .hover\:bg-primary-50:hover {
+  background-color: rgba(16, 185, 129, 0.16);
+}
+
+:root[data-theme="dark"] .border-slate-100,
+:root[data-theme="dark"] .border-slate-200,
+:root[data-theme="dark"] .border-slate-300,
+:root[data-theme="dark"] .border-emerald-100 {
+  border-color: #2a403a;
+}
+
+:root[data-theme="dark"] .border-emerald-200,
+:root[data-theme="dark"] .border-emerald-300,
+:root[data-theme="dark"] .border-green-200 {
+  border-color: rgba(52, 211, 153, 0.38);
+}
+
+:root[data-theme="dark"] .border-amber-200,
+:root[data-theme="dark"] .border-amber-300 {
+  border-color: rgba(251, 191, 36, 0.38);
+}
+
+:root[data-theme="dark"] .border-red-300,
+:root[data-theme="dark"] .border-red-200 {
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+:root[data-theme="dark"] .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+:root[data-theme="dark"] .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #243833;
+}
+
+:root[data-theme="dark"] .text-slate-900,
+:root[data-theme="dark"] .text-slate-800,
+:root[data-theme="dark"] .text-slate-700 {
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] .text-slate-600 {
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] .text-slate-500,
+:root[data-theme="dark"] .text-slate-400 {
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] .text-primary-900,
+:root[data-theme="dark"] .text-emerald-950 {
+  color: #d1fae5;
+}
+
+:root[data-theme="dark"] .text-primary-700,
+:root[data-theme="dark"] .text-emerald-700,
+:root[data-theme="dark"] .text-emerald-800,
+:root[data-theme="dark"] .text-green-800 {
+  color: #6ee7b7;
+}
+
+:root[data-theme="dark"] .text-amber-700,
+:root[data-theme="dark"] .text-amber-800,
+:root[data-theme="dark"] .text-amber-900 {
+  color: #fcd34d;
+}
+
+:root[data-theme="dark"] .text-red-600,
+:root[data-theme="dark"] .text-red-700,
+:root[data-theme="dark"] .text-red-800 {
+  color: #fca5a5;
+}
+
+:root[data-theme="dark"] .text-sky-950,
+:root[data-theme="dark"] .text-sky-700 {
+  color: #7dd3fc;
+}
+
+:root[data-theme="dark"] .bg-primary-50,
+:root[data-theme="dark"] .bg-emerald-50,
+:root[data-theme="dark"] .bg-green-50 {
+  background-color: rgba(16, 185, 129, 0.14);
+}
+
+:root[data-theme="dark"] .bg-emerald-100 {
+  background-color: rgba(16, 185, 129, 0.24);
+}
+
+:root[data-theme="dark"] .bg-amber-50 {
+  background-color: rgba(245, 158, 11, 0.15);
+}
+
+:root[data-theme="dark"] .bg-red-50 {
+  background-color: rgba(239, 68, 68, 0.16);
+}
+
+:root[data-theme="dark"] .bg-sky-50 {
+  background-color: rgba(14, 165, 233, 0.16);
+}
+
+:root[data-theme="dark"] .workspace .icon-tile {
+  background-color: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+
+:root[data-theme="dark"] .btn {
+  background-color: #047857;
+  color: #ffffff;
+}
+
+:root[data-theme="dark"] .btn:hover:not(:disabled) {
+  background-color: #065f46;
+}
+
+:root[data-theme="dark"] .btn-ghost {
+  background-color: #182724;
+  border-color: #334d46;
+  color: #e2e8f0;
+}
+
+:root[data-theme="dark"] .btn-ghost:hover:not(:disabled) {
+  background-color: #213631;
+}
+
+:root[data-theme="dark"] .hero-primary-btn {
+  background-color: #ffffff !important;
+  border-color: #ffffff !important;
+  color: #064e3b !important;
+}
+
+:root[data-theme="dark"] .hero-primary-btn:hover {
+  background-color: #ecfdf5 !important;
+}
+
+:root[data-theme="dark"] input:not([type="checkbox"]):not([type="file"]):not(.auth-field),
+:root[data-theme="dark"] select,
+:root[data-theme="dark"] textarea,
+:root[data-theme="dark"] .auth-input {
+  background-color: #0f1a17;
+  border-color: #557a70;
+  color: #f1f5f9;
+  caret-color: #34d399;
+}
+
+:root[data-theme="dark"] input::placeholder,
+:root[data-theme="dark"] textarea::placeholder {
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] select option {
+  background-color: #13201d;
+  color: #f1f5f9;
+}
+
+/* Keep formal documents, print sheets, and PDF/PNG capture stages crisp white */
+:root[data-theme="dark"] .paper-surface,
+:root[data-theme="dark"] .formal-sheet,
+:root[data-theme="dark"] .formal-sheet *,
+:root[data-theme="dark"] .timetable-formal,
+:root[data-theme="dark"] .timetable-formal *,
+:root[data-theme="dark"] .pdf-render-stage,
+:root[data-theme="dark"] .pdf-render-stage *,
+:root[data-theme="dark"] .capturing-png,
+:root[data-theme="dark"] .capturing-png * {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] .paper-surface,
+:root[data-theme="dark"] .formal-sheet,
+:root[data-theme="dark"] .timetable-formal,
+:root[data-theme="dark"] .pdf-render-stage,
+:root[data-theme="dark"] .pdf-render-stage .pdf-page,
+:root[data-theme="dark"] .capturing-png {
+  background: #ffffff !important;
+  color: #111111 !important;
+}
+
+.formal-sheet,
+.timetable-formal,
+.paper-surface,
+.capturing-png {
+  font-family: var(--font-table);
+  background: #ffffff !important;
+  color: #111111 !important;
+}
+
+@media print {
+  :root[data-theme="dark"] body,
+  :root[data-theme="dark"] .paper-surface,
+  :root[data-theme="dark"] .formal-sheet,
+  :root[data-theme="dark"] .timetable-formal {
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+}

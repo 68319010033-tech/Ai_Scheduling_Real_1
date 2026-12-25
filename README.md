@@ -1,106 +1,34 @@
-# AI Scheduling Backend (`Ai_Scheduling_Real_1`)
+# AI Scheduling System (`Ai_Scheduling_Real_1`)
 
-Production-ready **Node.js (Express ESM) + Python AI Solver** backend for vocational college timetable scheduling (**ปวส.**), featuring automated dirty-data cleansing, independent `H1–H12` / `S1–S3` verification, Firebase Realtime Database persistence, Google OAuth, Brevo OTP password reset, and multi-format exports.
+Full-stack **Vue 3 + Vite + Tailwind CSS v4** frontend + **Node.js (Express ESM) + Python AI Solver** backend for vocational college timetable scheduling (**ปวส.**), featuring automated dirty-data cleansing, independent `H1–H12` / `S1–S3` verification, Firebase Realtime Database persistence (with in-memory adapter for local testing), Google OAuth, Brevo OTP password reset, interactive timetable editing, AI vs Baseline benchmarking, and multi-format exports.
 
----
+## Branches
+- `main` — Base branch
+- `frontend` — Vue 3 + Vite + Tailwind CSS v4 frontend
+- `Feature/Backend` — Express ESM + Python AI Solver backend
+- `integration/frontend-backend` — Combined full-stack integration branch
 
-## Architecture Overview
+## Quick Start (Full-Stack Local Dev)
 
-```mermaid
-flowchart LR
-  FE["Web Frontend / Postman"] -->|HTTP + Cookie Auth / SSE| API["Express 5 API (Node ESM)"]
-  API --> AUTH["Auth (Local + Google OAuth + Brevo OTP)"]
-  API --> CLEAN["Upload Ingestor & Auto-Cleaner (.xlsx/.csv/.zip/.json)"]
-  API --> QUEUE["Bounded FIFO Job Queue (MAX_CONCURRENT_JOBS=1)"]
-  QUEUE -->|stdin/stdout JSON| SOLVER["Python AI Solver (worker/solver.py)"]
-  SOLVER --> VAL["Independent JS Validator (H1-H12 + S1-S3)"]
-  API --> STORE["Dual Store (Firebase RTDB / In-Memory + Per-Owner Index)"]
-  API --> EXP["Exporters (Competition CSV, Styled .xlsx, A4 HTML)"]
-```
-
----
-
-## Repository Structure
-
-```text
-Ai_Scheduling_Real_1/
-├── README.md                           # Project guide (start here)
-├── render.yaml                         # Render cloud deployment blueprint (0.1 vCPU tuned)
-├── .gitignore                          # Excludes .env, KeyService.json, node_modules
-└── backend/
-    ├── API_CONTRACT.md                 # Full REST + SSE API specification for frontend
-    ├── postman_collection.json         # 1-click importable Postman / Thunder Client collection
-    ├── Dockerfile                      # Production container (Node 22 + Python 3 stdlib)
-    ├── .env.example                    # Safe environment variable template (no secrets)
-    ├── package.json                    # Scripts: start, dev, test, smoke, benchmark
-    ├── data/                           # 4 bundled competition datasets (small_DIRTY kept raw for web auto-clean demo)
-    │   ├── timetable_dataset_small.xlsx
-    │   ├── timetable_dataset_small_DIRTY.xlsx
-    │   ├── timetable_dataset_medium.xlsx
-    │   └── timetable_dataset_large.xlsx
-    ├── worker/
-    │   ├── solver.py                   # Zero-dependency Python AI solver (agentic / csp / greedy)
-    │   └── requirements.txt
-    ├── src/
-    │   ├── server.js                   # Entry point (boots HTTP server + recovers stale jobs)
-    │   ├── app.js                      # Express factory createApp(overrides) for tests & prod
-    │   ├── config.js                   # Typed env loader (fails fast in prod if JWT secrets unset)
-    │   ├── middleware/
-    │   │   ├── auth.js                 # HTTP-only cookie & Bearer JWT verifier
-    │   │   ├── rateLimit.js            # Sliding-window IP rate limiter for auth routes
-    │   │   └── requestId.js            # X-Request-Id propagation & structured HTTP logs
-    │   ├── lib/
-    │   │   ├── store.js                # Dual adapter (Firebase RTDB + Memory) with per-owner summary index
-    │   │   ├── errors.js               # AppError, assertOwner (403), central error envelope
-    │   │   ├── mailer.js               # Brevo transactional email client for 6-digit OTP reset
-    │   │   ├── csv.js                  # RFC-4180 UTF-8 CSV parser & serializer
-    │   │   ├── uploadIngestor.js       # Unified .xlsx, .csv, .zip (bomb-safe), .json parser
-    │   │   ├── datasetService.js       # Dirty-data auditor, auto-cleaner, candidates & user overrides
-    │   │   ├── excelExporter.js        # Clean .xlsx workbook (with CLEANSING_LOG) & CSV .zip exporter
-    │   │   ├── samples.js              # Public registry for the 4 bundled competition datasets
-    │   │   ├── validator.js            # 100% independent JS rule verifier (H1-H12) & KPI scorer (S1-S3)
-    │   │   ├── workerRunner.js         # Python child runner, mutex, hard timeout, SIGTERM->SIGKILL
-    │   │   ├── jobQueue.js             # FIFO queue, Idempotency-Key, live memory progress & SSE pub/sub
-    │   │   ├── scheduleService.js      # Filtered views (group/teacher/room/student) + manual edit/undo
-    │   │   └── scheduleExporters.js    # Competition 6-col CSV, multi-sheet .xlsx, printable A4 HTML
-    │   └── routes/
-    │       ├── auth.js                 # /api/auth/*
-    │       ├── datasets.js             # /api/datasets/*
-    │       ├── jobs.js                 # /api/jobs/* (incl. SSE /stream)
-    │       ├── schedules.js            # /api/schedules/*
-    │       └── benchmarks.js           # /api/benchmarks/compare
-    ├── scripts/
-    │   ├── benchmark.js                # Reproducible solver benchmark across small/medium/large
-    │   └── smoke-test.js               # End-to-end HTTP smoke test (memory, --live-db, or remote URL)
-    └── test/                           # Node built-in integration test suite (12 tests, 0 external deps)
-```
-
----
-
-## Quick Start
-
-### 1. Install & Configure
+### 1. Backend (`http://localhost:4000`)
 ```powershell
 cd backend
 npm install
 copy .env.example .env
-```
-Fill in your local `backend/.env` (and place your Firebase service account JSON at `backend/KeyService.json` if using `DB_ADAPTER=firebase`). Both files are gitignored.
-
-### 2. Run the Server
-```powershell
-cd backend
 npm run dev
-# Server listens on http://localhost:4000
-# Health check: GET http://localhost:4000/api/health
 ```
 
-### 3. Run Tests, Benchmarks & Live Firebase Verification
+### 2. Frontend (`http://localhost:5173`, proxies `/api` -> `http://localhost:4000`)
 ```powershell
-cd backend
-npm test                         # Offline integration suite (12 tests, memory adapter)
-npm run benchmark                # Solver benchmark on small / small_dirty / medium / large
-npm run smoke -- --live-db       # Live end-to-end smoke test against Firebase RTDB (auto-cleans temp data)
+cd frontend
+npm install
+npm run dev
+```
+
+### 3. Tests & Verification
+```powershell
+npm --prefix backend test
+npm --prefix frontend run build
 ```
 
 ---
@@ -147,3 +75,7 @@ All schedules are verified by the **independent JS validator** (`src/lib/validat
    ```powershell
    npm --prefix backend run smoke -- https://<your-render-service>.onrender.com
    ```
+## Documentation
+- Backend REST & SSE API Contract: [`backend/API_CONTRACT.md`](./backend/API_CONTRACT.md)
+- Postman / Thunder Client collection: [`backend/postman_collection.json`](./backend/postman_collection.json)
+- Render Deployment Blueprint: [`render.yaml`](./render.yaml)
