@@ -1,11 +1,11 @@
 services:
   - type: web
-    name: ai-scheduling-backend
+    name: ai-scheduling-fullstack
     runtime: docker
     plan: free
     region: singapore
-    dockerfilePath: ./backend/Dockerfile
-    dockerContext: ./backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV

@@ -71,12 +71,18 @@ export function loadConfig(overrides = {}) {
     firebaseServiceAccountPath = path.resolve(BACKEND_ROOT, firebaseServiceAccountPath);
   }
 
+  const rawStaticDir = String(env.STATIC_DIR || '').trim();
+  const staticDir = rawStaticDir
+    ? (path.isAbsolute(rawStaticDir) ? rawStaticDir : path.resolve(BACKEND_ROOT, rawStaticDir))
+    : path.resolve(BACKEND_ROOT, 'public');
+
   return {
     nodeEnv,
     isProd,
     isTest: nodeEnv === 'test',
     enableRateLimitInTest: Boolean(overrides.enableRateLimitInTest),
     port: parseStrictPositiveInt(env.PORT, 4000, 'PORT'),
+    staticDir,
     dbAdapter,
     firebaseDatabaseUrl: String(env.FIREBASE_DATABASE_URL || '').trim(),
     firebaseServiceAccountPath,
