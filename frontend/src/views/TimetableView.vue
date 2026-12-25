@@ -430,13 +430,7 @@ async function downloadGridPng() {
 }
 
 function handleSaveSchedule(name) {
-  const saved = schedule.saveScheduleSnapshot(name)
-  if (saved) {
-    modalRef.value?.notify(
-      tr(`บันทึกตารางสอน '${saved.name}' ลงคลังเรียบร้อยแล้ว`, `Saved timetable '${saved.name}' to library.`),
-      { title: tr('บันทึกตารางแล้ว', 'Timetable Saved'), tone: 'primary' },
-    )
-  }
+  schedule.saveScheduleSnapshot(name)
 }
 
 async function handleLoadSchedule(item) {
@@ -788,7 +782,7 @@ onMounted(() => {
     <!-- Scalable Saved Schedules Library Bar -->
     <SavedLibraryBar
       :title="tr('คลังตารางสอนที่บันทึกไว้', 'Saved Timetables Library')"
-      :placeholder="tr('ตั้งชื่อตาราง เช่น ตารางสอนจริง เทอม 1/2569 ฉบับ 1', 'Timetable name, e.g. Final Term 1/2026 v1')"
+      :placeholder="tr('ตั้งชื่อตาราง เช่น ตารางสอนจริง เทอม 1/2569', 'Timetable name, e.g. Term 1/2026 v1')"
       :items="schedule.savedSchedules"
       :active-id="schedule.activeSavedScheduleId"
       :can-save="schedule.hasValidResult"

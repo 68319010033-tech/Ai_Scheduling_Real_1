@@ -233,13 +233,7 @@ async function handleRestoreJson(event) {
 }
 
 async function handleSaveSnapshot(name) {
-  const saved = await dataset.saveCurrentSnapshot(name)
-  if (saved) {
-    modalRef.value?.notify(
-      tr(`บันทึกชุดข้อมูล '${saved.name}' ลงคลังเรียบร้อยแล้ว`, `Saved '${saved.name}' to your dataset library.`),
-      { title: tr('บันทึกสำเร็จ', 'Saved'), tone: 'primary' },
-    )
-  }
+  await dataset.saveCurrentSnapshot(name)
 }
 
 async function handleLoadSnapshot(item) {
@@ -436,7 +430,7 @@ onMounted(() => {
 
     <SavedLibraryBar
       :title="tr('คลังชุดข้อมูลที่บันทึกไว้', 'Saved Datasets Library')"
-      :placeholder="tr('ตั้งชื่อชุดข้อมูล เช่น ชุดข้อมูลขนาดใหญ่ เทอม 1/2569', 'Dataset name, e.g. Large Term 1/2026')"
+      :placeholder="tr('ตั้งชื่อชุดข้อมูล เช่น เทอม 1/2569 (ชุดใหญ่)', 'Dataset name, e.g. Term 1/2026')"
       :items="dataset.savedDatasets"
       :active-id="dataset.activeSavedId"
       :can-save="dataset.hasAnyData"

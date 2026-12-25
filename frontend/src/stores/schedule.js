@@ -620,8 +620,11 @@ export const useScheduleStore = defineStore('schedule', () => {
       embeddedTables: JSON.parse(JSON.stringify(dataset.tables)),
       workspaceLabel: dataset.workspaceLabel,
     }
-    const nextList = [snap, ...savedSchedules.value.filter((i) => i.name !== cleanName)]
-    savedSchedules.value = safeSaveList(savedKey(), nextList)
+    // Separate local snapshots from cloud backend records so local saves never duplicate or wipe cloud items
+    const localOnly = savedSchedules.value.filter((i) => !i.backendId && i.name !== cleanName)
+    const persistedLocal = safeSaveList(savedKey(), [snap, ...localOnly])
+    const apiItems = savedSchedules.value.filter((i) => i.backendId)
+    savedSchedules.value = [...apiItems, ...persistedLocal]
     activeSavedScheduleId.value = snap.id
     persistActive()
     return snap
