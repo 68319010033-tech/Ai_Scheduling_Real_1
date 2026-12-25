@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+
+# Secrets & Environment (NEVER commit!)
+.env
+.env.*
+!.env.example
+KeyService.json
+*KeyService*.json
+*firebase-adminsdk*.json
+*service-account*.json
+*.pem
+*.key
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log
+tmp/
