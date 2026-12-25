@@ -14,6 +14,8 @@ const props = defineProps({
   },
 })
 
+const hasInput = computed(() => String(props.password || '').length > 0)
+
 const checks = computed(() => {
   const pw = String(props.password || '')
   return [
@@ -71,7 +73,7 @@ const strength = computed(() => {
 </script>
 
 <template>
-  <div :id="id" class="pw-meter mt-2.5 space-y-2.5">
+  <div v-if="hasInput" :id="id" class="pw-meter mt-2.5 space-y-2.5">
     <!-- 4-Segment Strength Bar + Right-Aligned Level Label -->
     <div class="pw-bar-row">
       <div class="pw-bars" aria-hidden="true">

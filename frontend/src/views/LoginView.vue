@@ -953,7 +953,7 @@ onBeforeUnmount(() => {
                 :aria-describedby="
                   [
                     fieldErrors.password ? 'auth-err-password' : null,
-                    mode === 'register' ? 'auth-pw-strength' : null,
+                    mode === 'register' && password.length > 0 ? 'auth-pw-strength' : null,
                   ]
                     .filter(Boolean)
                     .join(' ') || undefined
@@ -1049,7 +1049,12 @@ onBeforeUnmount(() => {
                   :class="fieldErrors.newPassword ? 'auth-field-error' : ''"
                   :aria-invalid="Boolean(fieldErrors.newPassword)"
                   :aria-describedby="
-                    [fieldErrors.newPassword ? 'auth-err-new-pw' : null, 'auth-new-pw-strength'].filter(Boolean).join(' ')
+                    [
+                      fieldErrors.newPassword ? 'auth-err-new-pw' : null,
+                      newPassword.length > 0 ? 'auth-new-pw-strength' : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' ') || undefined
                   "
                 />
                 <button
