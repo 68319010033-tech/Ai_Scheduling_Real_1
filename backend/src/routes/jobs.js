@@ -3,6 +3,17 @@ import { AppError, assertOwner, asyncHandler } from '../lib/errors.js';
 import { parseJobOptions } from '../lib/jobQueue.js';
 import { requireAuth } from '../middleware/auth.js';
 
+function withLiveProgress(job, jobQueue) {
+  if (!job || job.status !== 'running') return job;
+  const live = jobQueue.getLiveProgress(job.id);
+  if (!live) return job;
+  return {
+    ...job,
+    progress: { stage: live.stage, pct: live.pct, message: live.message },
+    updatedAt: live.updatedAt || job.updatedAt,
+  };
+}
+
 export function createJobsRouter({ store, config, jobQueue }) {
   const router = express.Router();
   const auth = requireAuth(config);
@@ -36,7 +47,7 @@ export function createJobsRouter({ store, config, jobQueue }) {
       });
 
       res.status(replayed ? 200 : 202).json({
-        job,
+        job: withLiveProgress(job, jobQueue),
         replayed,
         queue: jobQueue.getQueueStatus(),
       });
@@ -47,9 +58,12 @@ export function createJobsRouter({ store, config, jobQueue }) {
     '/',
     auth,
     asyncHandler(async (req, res) => {
-      const jobs = await store.list('jobs', (j) => String(j.ownerId) === String(req.user.id));
+      const jobs = await store.listOwnerSummaries('jobs', req.user.id);
       jobs.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-      res.json({ jobs, queue: jobQueue.getQueueStatus() });
+      res.json({
+        jobs: jobs.map((j) => withLiveProgress(j, jobQueue)),
+        queue: jobQueue.getQueueStatus(),
+      });
     }),
   );
 
@@ -59,7 +73,56 @@ export function createJobsRouter({ store, config, jobQueue }) {
     asyncHandler(async (req, res) => {
       const job = await store.get('jobs', req.params.id);
       assertOwner(job, req.user.id, 'Job');
-      res.json({ job, queue: jobQueue.getQueueStatus() });
+      res.json({ job: withLiveProgress(job, jobQueue), queue: jobQueue.getQueueStatus() });
+    }),
+  );
+
+  /**
+   * GET /api/jobs/:id/stream (Server-Sent Events)
+   * Streams live in-memory progress events and terminal state without RTDB polling overhead.
+   */
+  router.get(
+    '/:id/stream',
+    auth,
+    asyncHandler(async (req, res) => {
+      const job = await store.get('jobs', req.params.id);
+      assertOwner(job, req.user.id, 'Job');
+
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+
+      const sendEvent = (event, data) => {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+
+      const current = withLiveProgress(job, jobQueue);
+      sendEvent('state', { job: current });
+
+      if (['completed', 'failed', 'infeasible', 'cancelled'].includes(current.status)) {
+        sendEvent('done', { job: current });
+        return res.end();
+      }
+
+      const heartbeat = setInterval(() => {
+        res.write(': keep-alive\n\n');
+      }, 15_000);
+      heartbeat.unref();
+
+      const unsubscribe = jobQueue.subscribeJob(job.id, ({ type, payload }) => {
+        sendEvent(type, payload);
+        if (type === 'done') {
+          clearInterval(heartbeat);
+          unsubscribe();
+          res.end();
+        }
+      });
+
+      req.on('close', () => {
+        clearInterval(heartbeat);
+        unsubscribe();
+      });
     }),
   );
 

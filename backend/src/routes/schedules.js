@@ -1,6 +1,7 @@
 import express from 'express';
 import { parseStrictInt } from '../lib/datasetService.js';
 import { AppError, assertOwner, asyncHandler } from '../lib/errors.js';
+import { summarizeScheduleRecord as summarizeSchedule } from '../lib/jobQueue.js';
 import { buildCompetitionCsv, buildPrintableHtml, buildScheduleXlsxBuffer } from '../lib/scheduleExporters.js';
 import { MAX_EDIT_HISTORY, applyManualEntryEdit, enrichAndFilterEntries } from '../lib/scheduleService.js';
 import { validateSchedule } from '../lib/validator.js';
@@ -15,28 +16,6 @@ function parseStrictBool(raw, fallback = false) {
   throw new AppError(400, 'INVALID_BOOLEAN', `Expected boolean ("true" or "false"), got "${raw}"`);
 }
 
-function summarizeSchedule(rec) {
-  return {
-    id: rec.id,
-    name: rec.name,
-    version: rec.version,
-    datasetId: rec.datasetId,
-    datasetName: rec.datasetName,
-    datasetVersion: rec.datasetVersion,
-    jobId: rec.jobId,
-    strategy: rec.strategy,
-    seed: rec.seed,
-    solverStatus: rec.solverStatus,
-    solveTimeMs: rec.solveTimeMs,
-    valid: Boolean(rec.validation?.valid),
-    totalHardViolations: rec.validation?.totalHardViolations ?? 0,
-    kpis: rec.validation?.kpis || null,
-    undoAvailable: (rec.editHistory || []).length,
-    createdAt: rec.createdAt,
-    updatedAt: rec.updatedAt,
-  };
-}
-
 export function createSchedulesRouter({ store, config }) {
   const router = express.Router();
   const auth = requireAuth(config);
@@ -45,9 +24,9 @@ export function createSchedulesRouter({ store, config }) {
     '/',
     auth,
     asyncHandler(async (req, res) => {
-      const items = await store.list('schedules', (s) => String(s.ownerId) === String(req.user.id));
+      const items = await store.listOwnerSummaries('schedules', req.user.id);
       items.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
-      res.json({ schedules: items.map(summarizeSchedule) });
+      res.json({ schedules: items });
     }),
   );
 
@@ -167,10 +146,12 @@ export function createSchedulesRouter({ store, config }) {
         updatedAt: new Date().toISOString(),
       };
       await store.set('schedules', schedule.id, updated);
+      const summary = summarizeSchedule(updated);
+      await store.setOwnerSummary('schedules', req.user.id, schedule.id, summary);
 
       return res.json({
         dryRun: false,
-        schedule: summarizeSchedule(updated),
+        schedule: summary,
         diff: { before, after },
         validation,
       });
@@ -217,9 +198,11 @@ export function createSchedulesRouter({ store, config }) {
         updatedAt: new Date().toISOString(),
       };
       await store.set('schedules', schedule.id, updated);
+      const summary = summarizeSchedule(updated);
+      await store.setOwnerSummary('schedules', req.user.id, schedule.id, summary);
 
       res.json({
-        schedule: summarizeSchedule(updated),
+        schedule: summary,
         restoredFromVersion: prev.version,
         validation,
       });
@@ -290,6 +273,7 @@ export function createSchedulesRouter({ store, config }) {
       const schedule = await store.get('schedules', req.params.id);
       assertOwner(schedule, req.user.id, 'Schedule');
       await store.delete('schedules', schedule.id);
+      await store.deleteOwnerSummary('schedules', req.user.id, schedule.id);
       res.json({ deleted: true, id: schedule.id });
     }),
   );

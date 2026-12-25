@@ -5,6 +5,7 @@ import { OAuth2Client } from 'google-auth-library';
 import jwt from 'jsonwebtoken';
 import { AppError, asyncHandler } from '../lib/errors.js';
 import { requireAuth } from '../middleware/auth.js';
+import { createRateLimiter } from '../middleware/rateLimit.js';
 
 function setAuthCookies(res, config, accessToken, refreshToken) {
   const base = {
@@ -59,6 +60,11 @@ function hashResetCode(email, code) {
 export function createAuthRouter({ store, config, mailer, verifyGoogleToken }) {
   const router = express.Router();
   const googleClient = config.googleClientId ? new OAuth2Client(config.googleClientId) : null;
+  const rlEnabled = !config.isTest || Boolean(config.enableRateLimitInTest);
+  const loginLimiter = createRateLimiter({ windowMs: 60_000, max: 20, enabled: rlEnabled, bucket: 'auth_login' });
+  const registerLimiter = createRateLimiter({ windowMs: 60_000, max: 10, enabled: rlEnabled, bucket: 'auth_register' });
+  const forgotLimiter = createRateLimiter({ windowMs: 60_000, max: 5, enabled: rlEnabled, bucket: 'auth_forgot' });
+  const resetLimiter = createRateLimiter({ windowMs: 60_000, max: 10, enabled: rlEnabled, bucket: 'auth_reset' });
 
   const verifyIdToken =
     verifyGoogleToken ||
@@ -100,6 +106,7 @@ export function createAuthRouter({ store, config, mailer, verifyGoogleToken }) {
 
   router.post(
     '/register',
+    registerLimiter,
     asyncHandler(async (req, res) => {
       const { email, password, name } = req.body || {};
       const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
@@ -142,6 +149,7 @@ export function createAuthRouter({ store, config, mailer, verifyGoogleToken }) {
 
   router.post(
     '/login',
+    loginLimiter,
     asyncHandler(async (req, res) => {
       const { email, password } = req.body || {};
       const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
@@ -200,6 +208,7 @@ export function createAuthRouter({ store, config, mailer, verifyGoogleToken }) {
 
   router.post(
     '/forgot-password',
+    forgotLimiter,
     asyncHandler(async (req, res) => {
       if (!mailer?.isConfigured) {
         throw new AppError(503, 'EMAIL_NOT_CONFIGURED', 'Transactional email (Brevo) is not configured on this server');
@@ -250,6 +259,7 @@ export function createAuthRouter({ store, config, mailer, verifyGoogleToken }) {
 
   router.post(
     '/reset-password',
+    resetLimiter,
     asyncHandler(async (req, res) => {
       const cleanEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
       const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';

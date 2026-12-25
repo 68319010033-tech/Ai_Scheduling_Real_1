@@ -176,4 +176,35 @@ describe('Health, Config, Auth (Local + Google OAuth + Brevo Reset) & Isolation'
       await ctx.close();
     }
   });
+
+  it('enforces auth rate limiting (429 RATE_LIMITED + Retry-After) when enabled', async () => {
+    const ctx = await startTestServer({
+      enableRateLimitInTest: true,
+      mailer: {
+        isConfigured: true,
+        async sendPasswordResetEmail() {
+          return { sent: true };
+        },
+      },
+    });
+    try {
+      // forgot-password allows 5/min per IP -> 6th call must return 429 RATE_LIMITED
+      for (let i = 0; i < 5; i += 1) {
+        const r = await ctx.request('/api/auth/forgot-password', {
+          method: 'POST',
+          body: { email: `nobody${i}@example.com` },
+        });
+        assert.equal(r.status, 200);
+      }
+      const blocked = await ctx.request('/api/auth/forgot-password', {
+        method: 'POST',
+        body: { email: 'nobody5@example.com' },
+      });
+      assert.equal(blocked.status, 429);
+      assert.equal(blocked.body.error.code, 'RATE_LIMITED');
+      assert.ok(Number(blocked.headers.get('retry-after')) >= 1);
+    } finally {
+      await ctx.close();
+    }
+  });
 });

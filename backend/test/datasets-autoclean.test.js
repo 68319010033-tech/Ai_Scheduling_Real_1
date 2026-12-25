@@ -223,6 +223,51 @@ describe('Real Competition Datasets — Audit, Auto-Clean, Export & CRUD', () =>
       const del = await ctx.request(`/api/datasets/${id}`, { method: 'DELETE', jar });
       assert.equal(del.status, 200);
       assert.equal(del.body.deleted, true);
+
+      // Verify owner summary index removed deleted dataset
+      const afterDelList = await ctx.request('/api/datasets', { jar });
+      assert.equal(afterDelList.status, 200);
+      assert.equal(afterDelList.body.datasets.length, 0);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  it('returns teacher candidates for inferred fixes and applies user overrides cleanly', async () => {
+    const ctx = await startTestServer();
+    try {
+      const { jar } = await ctx.registerAndLogin('override@example.com', 'Override User');
+      const preview = await ctx.request('/api/datasets/upload', {
+        method: 'POST',
+        jar,
+        body: { sampleId: 'small_dirty', mode: 'preview', autoClean: true, includeTables: true },
+      });
+      assert.equal(preview.status, 200);
+      const teacherFix = preview.body.cleansingLog.find((c) => c.code === 'REASSIGNED_ORPHAN_TEACHER');
+      assert.ok(teacherFix, 'expected REASSIGNED_ORPHAN_TEACHER entry');
+      assert.ok(Array.isArray(teacherFix.candidates) && teacherFix.candidates.length >= 1, 'must include dropdown candidates');
+      assert.equal(teacherFix.candidates[0].teacher_id, 'T005');
+
+      // Now apply user overrides: CL02 capacity=45 and Row 2 unavailability day='พุธ'
+      const withOverrides = await ctx.request('/api/datasets/upload', {
+        method: 'POST',
+        jar,
+        body: {
+          sampleId: 'small_dirty',
+          mode: 'preview',
+          autoClean: true,
+          includeTables: true,
+          overrides: {
+            rooms: { CL02: { capacity: 45 } },
+            teacher_unavailability: [{ row: 2, day: 'พุธ' }],
+          },
+        },
+      });
+      assert.equal(withOverrides.status, 200);
+      assert.equal(withOverrides.body.isClean, true);
+      assert.equal(withOverrides.body.tables.rooms.find((r) => r.room_id === 'CL02').capacity, 45);
+      assert.equal(withOverrides.body.tables.teacher_unavailability[0].day, 'พุธ');
+      assert.equal(withOverrides.body.summary.fixesByConfidence.user_override, 2);
     } finally {
       await ctx.close();
     }

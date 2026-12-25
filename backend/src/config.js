@@ -75,6 +75,7 @@ export function loadConfig(overrides = {}) {
     nodeEnv,
     isProd,
     isTest: nodeEnv === 'test',
+    enableRateLimitInTest: Boolean(overrides.enableRateLimitInTest),
     port: parseStrictPositiveInt(env.PORT, 4000, 'PORT'),
     dbAdapter,
     firebaseDatabaseUrl: String(env.FIREBASE_DATABASE_URL || '').trim(),

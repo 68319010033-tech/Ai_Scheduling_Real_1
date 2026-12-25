@@ -181,6 +181,7 @@ function medianInt(nums) {
  */
 export function auditAndCleanDataset(ingested, options = {}) {
   const autoClean = Boolean(options.autoClean);
+  const overrides = options.overrides && typeof options.overrides === 'object' ? options.overrides : {};
   const meta = ingested.meta || {};
   const rawTables = ingested.tables || {};
 
@@ -208,8 +209,8 @@ export function auditAndCleanDataset(ingested, options = {}) {
     info.push({ severity: 'info', sheet, row, field, code, message });
   };
 
-  const logFix = (sheet, row, field, code, before, after, confidence, reason) => {
-    cleansingLog.push({ sheet, row, field, code, before, after, confidence, reason });
+  const logFix = (sheet, row, field, code, before, after, confidence, reason, extra = null) => {
+    cleansingLog.push({ sheet, row, field, code, before, after, confidence, reason, ...(extra || {}) });
   };
 
   // 0. Check workbook-level sheet presence
@@ -319,6 +320,50 @@ export function auditAndCleanDataset(ingested, options = {}) {
     return p.ok ? p.value : null;
   };
   const getStr = (val) => (val === null || val === undefined ? '' : String(val).trim());
+
+  // Apply explicit user overrides BEFORE domain auto-clean heuristics so user choices always win
+  const applyFieldOverrides = (tbl, pkField, mapObj) => {
+    if (!mapObj || typeof mapObj !== 'object' || Array.isArray(mapObj)) return;
+    const schema = TABLE_SCHEMAS[tbl];
+    for (const row of working[tbl] || []) {
+      const pk = getStr(row.data[pkField]);
+      if (!pk || !(pk in mapObj)) continue;
+      const patch = mapObj[pk];
+      if (!patch || typeof patch !== 'object') continue;
+      for (const [col, nextVal] of Object.entries(patch)) {
+        if (!schema.columns.includes(col)) continue;
+        const coerced = schema.numericColumns.includes(col)
+          ? (parseStrictInt(nextVal).ok ? parseStrictInt(nextVal).value : nextVal)
+          : nextVal;
+        const prevVal = row.data[col];
+        if (prevVal !== coerced) {
+          row.data[col] = coerced;
+          logFix(tbl, row._rowNum, col, 'USER_OVERRIDE', prevVal, coerced, 'user_override', `Applied user override on ${tbl}[${pk}].${col}`);
+        }
+      }
+    }
+  };
+  applyFieldOverrides('rooms', 'room_id', overrides.rooms);
+  applyFieldOverrides('groups', 'group_id', overrides.groups);
+  applyFieldOverrides('sections', 'section_id', overrides.sections);
+  applyFieldOverrides('teachers', 'teacher_id', overrides.teachers);
+  if (Array.isArray(overrides.teacher_unavailability)) {
+    for (const item of overrides.teacher_unavailability) {
+      if (!item || typeof item !== 'object') continue;
+      const targetRow = parseStrictInt(item.row);
+      if (!targetRow.ok) continue;
+      const row = working.teacher_unavailability.find((r) => r._rowNum === targetRow.value);
+      if (!row) continue;
+      for (const col of ['day', 'period', 'reason']) {
+        if (!(col in item)) continue;
+        const nextVal = col === 'period' && parseStrictInt(item[col]).ok ? parseStrictInt(item[col]).value : item[col];
+        if (row.data[col] !== nextVal) {
+          logFix('teacher_unavailability', row._rowNum, col, 'USER_OVERRIDE', row.data[col], nextVal, 'user_override', `Applied user override on teacher_unavailability row ${row._rowNum}.${col}`);
+          row.data[col] = nextVal;
+        }
+      }
+    }
+  }
 
   // =========================================================================
   // 1. TIMESLOTS
@@ -1049,10 +1094,17 @@ export function auditAndCleanDataset(ingested, options = {}) {
       );
     }
 
-    // Teacher FK + smart orphan teacher resolution
+    // Teacher FK + smart orphan teacher resolution (with candidate list for UI dropdown!)
     const tid = getStr(d.teacher_id);
     if (!teacherMap.has(tid)) {
       const candidates = findBestReplacementTeacher(subId, ppw || 0);
+      const topCandidates = candidates.slice(0, 5).map((c) => ({
+        teacher_id: c.tid,
+        teacher_name: c.name,
+        department: c.department,
+        currentLoad: c.curLoad,
+        maxPeriodsPerWeek: c.mpw,
+      }));
       const best = candidates[0] || null;
       if (autoClean && best) {
         logFix(
@@ -1064,6 +1116,7 @@ export function auditAndCleanDataset(ingested, options = {}) {
           best.tid,
           'inferred',
           `Replaced unknown teacher_id "${tid}" with "${best.tid}" (${best.name}, ${best.department}; lowest load ${best.curLoad}/${best.mpw} in matching department)`,
+          { candidates: topCandidates },
         );
         addWarning(
           'sections',
@@ -1088,6 +1141,7 @@ export function auditAndCleanDataset(ingested, options = {}) {
                 after: best.tid,
                 candidateName: best.name,
                 candidateDepartment: best.department,
+                candidates: topCandidates,
                 confidence: 'inferred',
               }
             : null,
@@ -1188,7 +1242,7 @@ export function auditAndCleanDataset(ingested, options = {}) {
     counts[tbl] = finalTables[tbl].length;
   }
 
-  const fixesByConfidence = { exact: 0, inferred: 0, estimated: 0 };
+  const fixesByConfidence = { exact: 0, inferred: 0, estimated: 0, user_override: 0 };
   for (const f of cleansingLog) {
     if (f.confidence in fixesByConfidence) fixesByConfidence[f.confidence] += 1;
   }

@@ -779,29 +779,36 @@ def optimize_soft_quality(state, rng, deadline):
         if not improved_any:
             break
 
-    # Phase 2: Bounded Deterministic Simulated Annealing (relocations + same-length 2-meeting swaps)
-    # Using a deterministic iteration budget ensures identical output for the same seed,
-    # while still respecting the wall-clock deadline as a hard safety fuse on slow 0.1 vCPU hosts.
-    max_sa_iters = min(20000, max(5000, n * 50))
+    # Phase 2: Focused Deterministic Simulated Annealing (relocations + same-length 2-meeting swaps)
+    # Biases 80% of moves toward meetings currently contributing to S1/S2/S3 soft cost,
+    # dramatically improving convergence speed while staying 100% deterministic by seed.
+    max_sa_iters = min(45000, max(8000, n * 100))
     temp_start = 8.0
-    temp_end = 0.2
+    temp_end = 0.15
     sa_iter = 0
+    hot_list = [i for i in range(n) if state.assignment[i] is not None and state.local_cost_for_meeting(meetings[i]) > 0]
+
     while sa_iter < max_sa_iters and best_cost > 0:
-        if (sa_iter & 255) == 0 and time.monotonic() >= deadline:
-            break
+        if (sa_iter & 255) == 0:
+            if time.monotonic() >= deadline:
+                break
+            hot_list = [i for i in range(n) if state.assignment[i] is not None and state.local_cost_for_meeting(meetings[i]) > 0]
         progress = sa_iter / max_sa_iters
         temp = temp_start * ((temp_end / temp_start) ** progress)
         sa_iter += 1
         iterations += 1
 
-        # Bias selection toward meetings currently incurring soft cost
-        idx = rng.randrange(n)
+        # Pick from meetings currently incurring soft cost 80% of the time
+        if hot_list and rng.random() < 0.80:
+            idx = rng.choice(hot_list)
+        else:
+            idx = rng.randrange(n)
         m = meetings[idx]
         cur = state.assignment[idx]
         if cur is None:
             continue
 
-        if rng.random() < 0.75:
+        if rng.random() < 0.72:
             # 1-meeting relocation
             if not m["valid_slots"]:
                 continue
@@ -827,7 +834,7 @@ def optimize_soft_quality(state, rng, deadline):
             state.place(idx, *cur)
         else:
             # 2-meeting swap (same length) to escape local minima
-            idx2 = rng.randrange(n)
+            idx2 = rng.choice(hot_list) if (hot_list and rng.random() < 0.5) else rng.randrange(n)
             if idx2 == idx:
                 continue
             m2 = meetings[idx2]
@@ -836,14 +843,13 @@ def optimize_soft_quality(state, rng, deadline):
             cur2 = state.assignment[idx2]
             if cur2 is None or (cur[0] == cur2[0] and cur[1] == cur2[1]):
                 continue
-            # Quick check that swapped (day, sp, mask) are in each other's valid_slots
             slot1 = (cur[0], cur[1], cur[2])
             slot2 = (cur2[0], cur2[1], cur2[2])
             if slot2 not in m["valid_slots"] or slot1 not in m2["valid_slots"]:
                 continue
 
-            entities_g = set(m["groups"]) | set(m2["groups"])
-            entities_t = {m["teacher_id"], m2["teacher_id"]}
+            entities_g = sorted(set(m["groups"]) | set(m2["groups"]))
+            entities_t = sorted({m["teacher_id"], m2["teacher_id"]})
             old_sub = sum(state.teacher_cost(t) for t in entities_t) + sum(
                 state.group_day_cost(g, d) for g in entities_g for d in range(state.num_days)
             )
@@ -882,13 +888,45 @@ def optimize_soft_quality(state, rng, deadline):
                 state.place(idx, *cur)
                 state.place(idx2, *cur2)
 
-    # Restore best-seen 0-violation assignment
+    # Restore best-seen 0-violation assignment and run 1 final steepest-descent sweep
     if best_cost < current_cost:
         for i in range(n):
             state.remove(i)
         for i, a in enumerate(best_assignment):
             if a is not None:
                 state.place(i, *a)
+        current_cost = best_cost
+
+    if best_cost > 0 and time.monotonic() < deadline:
+        for idx in range(n):
+            if time.monotonic() >= deadline or best_cost == 0:
+                break
+            m = meetings[idx]
+            cur = state.assignment[idx]
+            if cur is None or state.local_cost_for_meeting(m) == 0:
+                continue
+            old_local = state.local_cost_for_meeting(m)
+            state.remove(idx)
+            best_move = cur
+            best_delta = 0
+            for d_idx, sp, mask in m["valid_slots"]:
+                if d_idx == cur[0] and sp == cur[1]:
+                    continue
+                if not state.can_place_slot(m, d_idx, mask):
+                    continue
+                rid = state.find_free_room(m, d_idx, mask, prefer_best_fit=True)
+                if rid is None:
+                    continue
+                state.place(idx, d_idx, sp, mask, rid)
+                delta = state.local_cost_for_meeting(m) - old_local
+                state.remove(idx)
+                if delta < best_delta:
+                    best_delta = delta
+                    best_move = (d_idx, sp, mask, rid)
+            state.place(idx, *best_move)
+            if best_delta < 0:
+                best_cost += best_delta
+                moves_accepted += 1
 
     return {
         "initialSoftCost": initial_cost,

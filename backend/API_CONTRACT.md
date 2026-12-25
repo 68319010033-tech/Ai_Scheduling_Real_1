@@ -27,11 +27,11 @@ Authenticated endpoints use HTTP-only cookies (`access_token`, `refresh_token`) 
 | :--- | :--- | :---: | :--- |
 | `GET` | `/api/health` | Public | Liveness & active `dbAdapter` (`memory` or `firebase`) |
 | `GET` | `/api/auth/config` | Public | Enabled auth methods (`emailPassword`, `googleSignIn`, `passwordReset`), `googleClientId`, and `cookieSameSite` |
-| `POST` | `/api/auth/register` | Public | `{ email, password (min 8), name }` → `201 { user }` + sets HTTP-only cookies |
-| `POST` | `/api/auth/login` | Public | `{ email, password }` → `200 { user }` + sets HTTP-only cookies |
+| `POST` | `/api/auth/register` | Public | `{ email, password (min 8), name }` → `201 { user }` + sets HTTP-only cookies (rate-limited: 10/min per IP → `429 RATE_LIMITED`) |
+| `POST` | `/api/auth/login` | Public | `{ email, password }` → `200 { user }` + sets HTTP-only cookies (rate-limited: 20/min per IP) |
 | `POST` | `/api/auth/google` | Public | `{ idToken }` (or `{ credential }`) verified via Google OAuth → `200 { user, isNewUser }` + sets HTTP-only cookies |
-| `POST` | `/api/auth/forgot-password` | Public | `{ email }` → sends 6-digit OTP via Brevo (15-min TTL) → always `200 { ok: true, message }` |
-| `POST` | `/api/auth/reset-password` | Public | `{ email, code, newPassword (min 8) }` → verifies hashed OTP (max 5 attempts) & updates password → `200 { ok: true, message }` |
+| `POST` | `/api/auth/forgot-password` | Public | `{ email }` → sends 6-digit OTP via Brevo (15-min TTL, 60s resend cooldown, rate-limited: 5/min per IP) → always `200 { ok: true, message }` |
+| `POST` | `/api/auth/reset-password` | Public | `{ email, code, newPassword (min 8) }` → verifies hashed OTP (max 5 attempts, rate-limited: 10/min per IP) & updates password → `200 { ok: true, message }` |
 | `POST` | `/api/auth/refresh` | Cookie | Rotates access & refresh cookies → `200 { user }` |
 | `POST` | `/api/auth/logout` | Public | Clears auth cookies → `200 { ok: true }` |
 | `GET` | `/api/auth/me` | Required | Current user profile → `200 { user }` |
@@ -60,6 +60,9 @@ Ingests `.xlsx` (multi-sheet), multiple `.csv` files, `.zip` (CSV bundle or sing
 - `autoClean`: `"false"` (default) | `"true"`
 - `name`: optional display name (used on `commit`)
 - `includeTables`: `"false"` (default) | `"true"` (returns full normalized tables in preview response)
+- `overrides`: optional JSON object (or JSON string in multipart) to override inferred/estimated auto-clean values before commit (logged with `confidence: "user_override"`):
+  `{ "rooms": { "CL02": { "capacity": 45 } }, "sections": { "S0005": { "teacher_id": "T005" } }, "teacher_unavailability": [{ "row": 2, "day": "พุธ" }] }`.
+  Inferred teacher fixes include a `candidates` array (top 5 matching teachers with current load & department) for UI dropdowns.
 
 **Preview response (`200 OK`):**
 ```json
@@ -122,8 +125,9 @@ Heavy Python solver runs execute behind a bounded FIFO queue (`MAX_CONCURRENT_JO
 | :--- | :--- | :--- |
 | `GET` | `/api/jobs/queue/status` | Live queue depth (`{ activeCount, queuedCount, maxConcurrentJobs }`) |
 | `POST` | `/api/jobs` | Enqueue solve job. Body: `{ datasetId, strategy?: "agentic"\|"csp"\|"greedy", seed?: 0..2147483647, timeLimitSec?: 0.5..60, scheduleName? }`. Optional header `Idempotency-Key` prevents duplicate jobs (`202` created / `200` replayed). |
-| `GET` | `/api/jobs` | List current user's jobs (newest first) |
-| `GET` | `/api/jobs/:id` | Poll job status (`queued`, `running`, `completed`, `infeasible`, `failed`, `cancelled`), `progress`, `scheduleId`, `validationSummary`, `agentTrace`, and `diagnostics` |
+| `GET` | `/api/jobs` | List current user's job summaries (fast per-owner RTDB summary index, newest first) |
+| `GET` | `/api/jobs/:id` | Poll job status (`queued`, `running`, `completed`, `infeasible`, `failed`, `cancelled`), live in-memory `progress`, `scheduleId`, `validationSummary`, `agentTrace`, and `diagnostics` |
+| `GET` | `/api/jobs/:id/stream` | Server-Sent Events (`text/event-stream`) pushing live `state`, `progress`, and terminal `done` events without RTDB polling |
 | `POST` | `/api/jobs/:id/cancel` | Cancel queued or running job (`SIGTERM` → `SIGKILL`) |
 
 ---

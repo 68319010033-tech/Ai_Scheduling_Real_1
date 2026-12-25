@@ -17,6 +17,20 @@ function parseBoolFlag(raw, fallback = false) {
   throw new AppError(400, 'INVALID_BOOLEAN', `Expected boolean flag ("true" or "false"), got "${raw}"`);
 }
 
+function parseOverridesParam(raw) {
+  if (raw === undefined || raw === null || raw === '') return {};
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch {
+      throw new AppError(400, 'INVALID_OVERRIDES', 'overrides must be a valid JSON object');
+    }
+  }
+  throw new AppError(400, 'INVALID_OVERRIDES', 'overrides must be a JSON object');
+}
+
 function summarizeDatasetRecord(rec) {
   return {
     id: rec.id,
@@ -158,6 +172,7 @@ export function createDatasetsRouter({ store, config }) {
       }
       const autoClean = parseBoolFlag(req.body?.autoClean ?? req.query.autoClean, false);
       const includeTables = parseBoolFlag(req.body?.includeTables ?? req.query.includeTables, false);
+      const overrides = parseOverridesParam(req.body?.overrides);
       const sampleId = req.body?.sampleId || req.query.sampleId;
 
       let ingested;
@@ -173,7 +188,7 @@ export function createDatasetsRouter({ store, config }) {
         }
       }
 
-      const audit = auditAndCleanDataset(ingested, { autoClean });
+      const audit = auditAndCleanDataset(ingested, { autoClean, overrides });
 
       if (mode === 'preview') {
         const response = {
@@ -219,10 +234,12 @@ export function createDatasetsRouter({ store, config }) {
         updatedAt: now,
       };
       await store.set('datasets', id, record);
+      const summary = summarizeDatasetRecord(record);
+      await store.setOwnerSummary('datasets', req.user.id, id, summary);
 
       return res.status(201).json({
         mode: 'commit',
-        dataset: summarizeDatasetRecord(record),
+        dataset: summary,
         audit: auditMeta,
       });
     }),
@@ -252,7 +269,8 @@ export function createDatasetsRouter({ store, config }) {
         }
       }
 
-      const cleaned = auditAndCleanDataset(ingested, { autoClean: true });
+      const overrides = parseOverridesParam(req.body?.overrides);
+      const cleaned = auditAndCleanDataset(ingested, { autoClean: true, overrides });
       const xlsxBuf = await buildCleanXlsxBuffer(cleaned.tables, {
         cleansingLog: cleaned.cleansingLog,
         includeCleansingLog: true,
@@ -276,9 +294,9 @@ export function createDatasetsRouter({ store, config }) {
     '/',
     auth,
     asyncHandler(async (req, res) => {
-      const items = await store.list('datasets', (d) => String(d.ownerId) === String(req.user.id));
+      const items = await store.listOwnerSummaries('datasets', req.user.id);
       items.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
-      res.json({ datasets: items.map(summarizeDatasetRecord) });
+      res.json({ datasets: items });
     }),
   );
 
@@ -354,9 +372,11 @@ export function createDatasetsRouter({ store, config }) {
         updatedAt: new Date().toISOString(),
       };
       await store.set('datasets', record.id, updated);
+      const summary = summarizeDatasetRecord(updated);
+      await store.setOwnerSummary('datasets', req.user.id, record.id, summary);
 
       res.json({
-        dataset: summarizeDatasetRecord(updated),
+        dataset: summary,
         audit: updated.audit,
       });
     }),
@@ -405,6 +425,7 @@ export function createDatasetsRouter({ store, config }) {
       const record = await store.get('datasets', req.params.id);
       assertOwner(record, req.user.id, 'Dataset');
       await store.delete('datasets', record.id);
+      await store.deleteOwnerSummary('datasets', req.user.id, record.id);
       res.json({ deleted: true, id: record.id });
     }),
   );

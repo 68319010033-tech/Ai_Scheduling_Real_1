@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { parseStrictInt } from './datasetService.js';
 import { AppError, assertOwner } from './errors.js';
 import { validateSchedule } from './validator.js';
@@ -8,10 +9,54 @@ export const ALLOWED_STRATEGIES = ['agentic', 'csp', 'greedy'];
 export const MAX_SEED = 2147483647;
 export const MAX_QUEUED_JOBS = 50;
 
+export function summarizeScheduleRecord(rec) {
+  return {
+    id: rec.id,
+    name: rec.name,
+    version: rec.version,
+    datasetId: rec.datasetId,
+    datasetName: rec.datasetName,
+    datasetVersion: rec.datasetVersion,
+    jobId: rec.jobId,
+    strategy: rec.strategy,
+    seed: rec.seed,
+    solverStatus: rec.solverStatus,
+    solveTimeMs: rec.solveTimeMs,
+    valid: Boolean(rec.validation?.valid),
+    totalHardViolations: rec.validation?.totalHardViolations ?? 0,
+    kpis: rec.validation?.kpis || null,
+    undoAvailable: (rec.editHistory || []).length,
+    createdAt: rec.createdAt,
+    updatedAt: rec.updatedAt,
+  };
+}
+
+export function summarizeJobRecord(job) {
+  return {
+    id: job.id,
+    datasetId: job.datasetId,
+    datasetName: job.datasetName,
+    datasetVersion: job.datasetVersion,
+    options: job.options,
+    status: job.status,
+    solverStatus: job.solverStatus,
+    scheduleId: job.scheduleId,
+    solveTimeMs: job.solveTimeMs,
+    progress: job.progress,
+    validationSummary: job.validationSummary,
+    error: job.error,
+    createdAt: job.createdAt,
+    startedAt: job.startedAt,
+    completedAt: job.completedAt,
+    updatedAt: job.updatedAt,
+  };
+}
+
 export function parseJobOptions(raw = {}, config = {}) {
-  const strategy = raw.strategy === undefined || raw.strategy === null || raw.strategy === ''
-    ? 'agentic'
-    : String(raw.strategy).trim().toLowerCase();
+  const strategy =
+    raw.strategy === undefined || raw.strategy === null || raw.strategy === ''
+      ? 'agentic'
+      : String(raw.strategy).trim().toLowerCase();
   if (!ALLOWED_STRATEGIES.includes(strategy)) {
     throw new AppError(400, 'INVALID_STRATEGY', `strategy must be one of: ${ALLOWED_STRATEGIES.join(', ')}`);
   }
@@ -47,17 +92,25 @@ export function parseJobOptions(raw = {}, config = {}) {
 export function createJobQueue({ store, config }) {
   const pendingQueue = [];
   const runningHandles = new Map(); // jobId -> { cancel }
+  const liveProgress = new Map(); // jobId -> { stage, pct, message, updatedAt } (zero RTDB writes during ticks!)
+  const events = new EventEmitter();
+  events.setMaxListeners(200);
   let activeCount = 0;
+
+  async function saveJobState(job) {
+    await store.set('jobs', job.id, job);
+    await store.setOwnerSummary('jobs', job.ownerId, job.id, summarizeJobRecord(job));
+  }
+
+  function emitJobEvent(jobId, type, payload) {
+    events.emit(`job:${jobId}`, { type, payload });
+  }
 
   async function recoverStaleJobs() {
     const stale = await store.list('jobs', (j) => j.status === 'queued' || j.status === 'running');
-    if (pendingQueue.length >= MAX_QUEUED_JOBS) {
-      throw new AppError(429, 'QUEUE_FULL', `Scheduling queue is full (max ${MAX_QUEUED_JOBS} queued jobs); retry later`);
-    }
-
     const now = new Date().toISOString();
     for (const job of stale) {
-      await store.set('jobs', job.id, {
+      await saveJobState({
         ...job,
         status: 'failed',
         error: { code: 'SERVER_RESTARTED', message: 'Job was interrupted by server restart' },
@@ -86,16 +139,18 @@ export function createJobQueue({ store, config }) {
     if (!job || job.status === 'cancelled') return;
 
     const startedAt = new Date().toISOString();
-    await store.set('jobs', jobId, {
+    const initialProgress = { stage: 'starting', pct: 2, message: 'Starting scheduling worker' };
+    liveProgress.set(jobId, { ...initialProgress, updatedAt: startedAt });
+
+    const runningJob = {
       ...job,
       status: 'running',
-      progress: { stage: 'starting', pct: 2, message: 'Starting scheduling worker' },
+      progress: initialProgress,
       startedAt,
       updatedAt: startedAt,
-    });
-
-    let finished = false;
-    let progressChain = Promise.resolve();
+    };
+    await saveJobState(runningJob);
+    emitJobEvent(jobId, 'progress', { status: 'running', progress: initialProgress });
 
     try {
       const dataset = await store.get('datasets', job.datasetId);
@@ -116,27 +171,15 @@ export function createJobQueue({ store, config }) {
             runningHandles.set(jobId, { cancel });
           },
           onProgress: (ev) => {
-            if (finished) return;
-            progressChain = progressChain
-              .then(async () => {
-                if (finished) return;
-                const cur = await store.get('jobs', jobId);
-                if (!finished && cur && cur.status === 'running') {
-                  await store.set('jobs', jobId, {
-                    ...cur,
-                    progress: { stage: ev.stage, pct: ev.pct, message: ev.message },
-                    updatedAt: new Date().toISOString(),
-                  });
-                }
-              })
-              .catch(() => {});
+            const p = { stage: ev.stage, pct: ev.pct, message: ev.message };
+            liveProgress.set(jobId, { ...p, updatedAt: new Date().toISOString() });
+            emitJobEvent(jobId, 'progress', { status: 'running', progress: p });
           },
         });
       });
 
-      finished = true;
       runningHandles.delete(jobId);
-      await progressChain;
+      liveProgress.delete(jobId);
 
       // Re-check if cancelled while finishing
       const latest = await store.get('jobs', jobId);
@@ -151,6 +194,7 @@ export function createJobQueue({ store, config }) {
         Array.isArray(workerOut.entries) &&
         workerOut.entries.length > 0 &&
         (validation.valid || workerOut.status === 'PARTIAL');
+
       if (shouldPersistSchedule) {
         scheduleId = crypto.randomUUID();
         const scheduleRecord = {
@@ -174,6 +218,7 @@ export function createJobQueue({ store, config }) {
           updatedAt: completedAt,
         };
         await store.set('schedules', scheduleId, scheduleRecord);
+        await store.setOwnerSummary('schedules', job.ownerId, scheduleId, summarizeScheduleRecord(scheduleRecord));
       }
 
       const finalStatus =
@@ -185,7 +230,7 @@ export function createJobQueue({ store, config }) {
               ? 'completed'
               : 'failed';
 
-      await store.set('jobs', jobId, {
+      const finalJob = {
         ...latest,
         status: finalStatus,
         solverStatus: workerOut.status,
@@ -201,16 +246,17 @@ export function createJobQueue({ store, config }) {
         diagnostics: workerOut.diagnostics || [],
         completedAt,
         updatedAt: completedAt,
-      });
+      };
+      await saveJobState(finalJob);
+      emitJobEvent(jobId, 'done', { job: finalJob });
     } catch (err) {
-      finished = true;
       runningHandles.delete(jobId);
-      await progressChain;
+      liveProgress.delete(jobId);
       const latest = await store.get('jobs', jobId);
       if (!latest || latest.status === 'cancelled') return;
 
       const failedAt = new Date().toISOString();
-      await store.set('jobs', jobId, {
+      const failedJob = {
         ...latest,
         status: err.code === 'JOB_CANCELLED' ? 'cancelled' : 'failed',
         error: {
@@ -220,7 +266,9 @@ export function createJobQueue({ store, config }) {
         },
         completedAt: failedAt,
         updatedAt: failedAt,
-      });
+      };
+      await saveJobState(failedJob);
+      emitJobEvent(jobId, 'done', { job: failedJob });
     }
   }
 
@@ -269,7 +317,7 @@ export function createJobQueue({ store, config }) {
       updatedAt: now,
     };
 
-    await store.set('jobs', id, job);
+    await saveJobState(job);
     if (idempotencyKey) {
       await store.setIndex('jobs_by_idempotency', `${ownerId}:${idempotencyKey}`, id);
     }
@@ -290,10 +338,7 @@ export function createJobQueue({ store, config }) {
 
     const idx = pendingQueue.indexOf(jobId);
     if (idx !== -1) pendingQueue.splice(idx, 1);
-
-    if (pendingQueue.length >= MAX_QUEUED_JOBS) {
-      throw new AppError(429, 'QUEUE_FULL', `Scheduling queue is full (max ${MAX_QUEUED_JOBS} queued jobs); retry later`);
-    }
+    liveProgress.delete(jobId);
 
     const now = new Date().toISOString();
     const updated = {
@@ -302,14 +347,25 @@ export function createJobQueue({ store, config }) {
       completedAt: now,
       updatedAt: now,
     };
-    await store.set('jobs', jobId, updated);
+    await saveJobState(updated);
 
     const handle = runningHandles.get(jobId);
     if (handle) {
       handle.cancel();
       runningHandles.delete(jobId);
     }
+    emitJobEvent(jobId, 'done', { job: updated });
     return updated;
+  }
+
+  function getLiveProgress(jobId) {
+    return liveProgress.get(jobId) || null;
+  }
+
+  function subscribeJob(jobId, listener) {
+    const eventName = `job:${jobId}`;
+    events.on(eventName, listener);
+    return () => events.off(eventName, listener);
   }
 
   function getQueueStatus() {
@@ -322,6 +378,7 @@ export function createJobQueue({ store, config }) {
 
   function shutdown() {
     pendingQueue.length = 0;
+    liveProgress.clear();
     for (const handle of runningHandles.values()) {
       handle.cancel();
     }
@@ -331,6 +388,8 @@ export function createJobQueue({ store, config }) {
   return {
     enqueueJob,
     cancelJob,
+    getLiveProgress,
+    subscribeJob,
     getQueueStatus,
     recoverStaleJobs,
     shutdown,

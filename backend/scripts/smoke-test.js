@@ -255,6 +255,16 @@ try {
     return `${r.status} (${r.buffer.length} bytes)`;
   });
 
+  await step('GET /api/datasets + GET /api/schedules (per-owner RTDB summary index)', async () => {
+    const dsList = await req('/api/datasets', { jar: jarA });
+    assert.equal(dsList.status, 200);
+    assert.ok(dsList.body.datasets.some((d) => d.id === datasetId));
+    const scList = await req('/api/schedules', { jar: jarA });
+    assert.equal(scList.status, 200);
+    assert.ok(scList.body.schedules.some((s) => s.id === scheduleId));
+    return `200 (ds=${dsList.body.datasets.length}, sc=${scList.body.schedules.length})`;
+  });
+
   await step('DELETE schedule + dataset + POST /api/auth/logout', async () => {
     const delS = await req(`/api/schedules/${scheduleId}`, { method: 'DELETE', jar: jarA });
     assert.equal(delS.status, 200);
@@ -267,18 +277,22 @@ try {
     return del.status;
   });
 } finally {
-  // Clean up ONLY temporary smoke test records from Firebase RTDB / store
+  // Clean up ONLY temporary smoke test records & owner summaries from Firebase RTDB / store
   app?.locals?.jobQueue?.shutdown();
   if (app?.locals?.store) {
     const store = app.locals.store;
+    const ownerA = cleanup.userIds[0];
     for (const sid of cleanup.scheduleIds) {
       await store.delete('schedules', sid).catch(() => {});
+      if (ownerA) await store.deleteOwnerSummary('schedules', ownerA, sid).catch(() => {});
     }
     for (const jid of cleanup.jobIds) {
       await store.delete('jobs', jid).catch(() => {});
+      if (ownerA) await store.deleteOwnerSummary('jobs', ownerA, jid).catch(() => {});
     }
     for (const id of cleanup.datasetIds) {
       await store.delete('datasets', id).catch(() => {});
+      if (ownerA) await store.deleteOwnerSummary('datasets', ownerA, id).catch(() => {});
     }
     for (const uid of cleanup.userIds) {
       await store.delete('users', uid).catch(() => {});

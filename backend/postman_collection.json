@@ -329,6 +329,13 @@
           }
         },
         {
+          "name": "Stream Live Job Progress (SSE)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/jobs/{{jobId}}/stream"
+          }
+        },
+        {
           "name": "List My Jobs",
           "request": {
             "method": "GET",

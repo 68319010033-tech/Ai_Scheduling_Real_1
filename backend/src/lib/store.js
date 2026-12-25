@@ -31,6 +31,7 @@ class MemoryStore {
     this.adapter = 'memory';
     this.collections = new Map();
     this.indexes = new Map();
+    this.ownerSummaries = new Map();
   }
 
   _col(name) {
@@ -79,9 +80,28 @@ class MemoryStore {
     return this._idx(col).delete(String(key));
   }
 
+  _ownerBucket(col, ownerId) {
+    const k = `${col}::${ownerId}`;
+    if (!this.ownerSummaries.has(k)) this.ownerSummaries.set(k, new Map());
+    return this.ownerSummaries.get(k);
+  }
+
+  async setOwnerSummary(col, ownerId, id, summary) {
+    this._ownerBucket(col, ownerId).set(String(id), deepClone(summary));
+  }
+
+  async deleteOwnerSummary(col, ownerId, id) {
+    return this._ownerBucket(col, ownerId).delete(String(id));
+  }
+
+  async listOwnerSummaries(col, ownerId) {
+    return [...this._ownerBucket(col, ownerId).values()].map(deepClone);
+  }
+
   async close() {
     this.collections.clear();
     this.indexes.clear();
+    this.ownerSummaries.clear();
   }
 }
 
@@ -111,6 +131,11 @@ class FirebaseRtdbStore {
 
   _idxRef(col, key) {
     return this.db.ref(`${this.rootPath}/indexes/${encodeKey(col)}/${encodeKey(key)}`);
+  }
+
+  _ownerSumRef(col, ownerId, id = null) {
+    const base = `${this.rootPath}/owner_summaries/${encodeKey(col)}/${encodeKey(ownerId)}`;
+    return this.db.ref(id === null ? base : `${base}/${encodeKey(id)}`);
   }
 
   async get(col, id) {
@@ -164,6 +189,30 @@ class FirebaseRtdbStore {
   async deleteIndex(col, key) {
     await this._idxRef(col, key).remove();
     return true;
+  }
+
+  async setOwnerSummary(col, ownerId, id, summary) {
+    await this._ownerSumRef(col, ownerId, id).set({
+      payloadJson: JSON.stringify(deepClone(summary)),
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  async deleteOwnerSummary(col, ownerId, id) {
+    await this._ownerSumRef(col, ownerId, id).remove();
+    return true;
+  }
+
+  async listOwnerSummaries(col, ownerId) {
+    const snap = await this._ownerSumRef(col, ownerId).once('value');
+    const map = snap.val();
+    if (!map || typeof map !== 'object') return [];
+    const out = [];
+    for (const entry of Object.values(map)) {
+      if (!entry || typeof entry.payloadJson !== 'string') continue;
+      out.push(JSON.parse(entry.payloadJson));
+    }
+    return out;
   }
 
   async close() {

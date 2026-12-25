@@ -190,6 +190,14 @@ describe('Async FIFO Jobs, Independent Validation, Schedule Views/Edits/Undo, Ex
       assert.equal(cmp.status, 200);
       assert.equal(cmp.body.runs.agentic.valid, true);
       assert.equal(cmp.body.runs.agentic.totalHardViolations, 0);
+
+      // SSE stream endpoint on completed job immediately returns state + done events
+      const sse = await ctx.request(`/api/jobs/${doneJob.id}/stream`, { jar: alice.jar, isRaw: true });
+      assert.equal(sse.status, 200);
+      assert.ok(sse.headers.get('content-type').includes('text/event-stream'));
+      const sseText = sse.buffer.toString('utf8');
+      assert.ok(sseText.includes('event: state'));
+      assert.ok(sseText.includes('event: done'));
     } finally {
       await ctx.close();
     }
