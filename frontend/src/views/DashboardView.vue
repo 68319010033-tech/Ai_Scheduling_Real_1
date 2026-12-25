@@ -18,7 +18,6 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-vue-next'
-import PreferenceControls from '../components/PreferenceControls.vue'
 import { checkBackendHealth } from '../lib/api'
 import { triggerDownloadBlob } from '../lib/csv'
 import { tr } from '../lib/preferences'
@@ -260,9 +259,6 @@ onMounted(() => {
           {{ tr(`พื้นที่ทำงานปัจจุบัน: ${dataset.workspaceLabel}`, `Active Workspace: ${dataset.workspaceLabel}`) }}
           <span v-if="dataset.datasetName" class="font-semibold text-primary-700"> • {{ dataset.datasetName }}</span>
         </p>
-      </div>
-      <div class="hidden sm:block">
-        <PreferenceControls variant="surface" />
       </div>
     </header>
 

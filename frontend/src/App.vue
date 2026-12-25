@@ -1,35 +1,52 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
-import {
-  BookOpen,
-  CalendarDays,
-  CalendarRange,
-  CheckSquare,
-  Cpu,
-  Download,
-  Languages,
-  LayoutDashboard,
-  LogOut,
-  Menu,
-  Moon,
-  Sun,
-  Upload,
-  UserCircle2,
-  X,
-} from 'lucide-vue-next'
+import { AlertTriangle, CalendarDays, Menu } from 'lucide-vue-next'
 import PreferenceControls from './components/PreferenceControls.vue'
-import { isDark, lang, toggleLang, toggleTheme, tr } from './lib/preferences'
+import WorkspaceSidebar from './components/WorkspaceSidebar.vue'
+import { tr } from './lib/preferences'
 import { useAuth } from './stores/auth'
+import { useDatasetStore } from './stores/dataset'
+import { useScheduleStore } from './stores/schedule'
+
+const SIDEBAR_COLLAPSED_KEY = 'vais-sidebar-collapsed'
+const DESKTOP_MEDIA_QUERY = '(min-width: 768px)'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuth()
+const dataset = useDatasetStore()
+const schedule = useScheduleStore()
 
-const mobileDrawerOpen = ref(false)
-const mobileMenuBtnRef = ref(null)
-const logoutModal = ref(null)
+function readCollapsedPreference() {
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeCollapsedPreference(value) {
+  try {
+    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, value ? '1' : '0')
+  } catch {
+    /* storage unavailable — keep working with in-memory state */
+  }
+}
+
 const routerReady = ref(false)
+const sidebarCollapsed = ref(readCollapsedPreference())
+const mobileDrawerOpen = ref(false)
+
+const mobileMenuBtnRef = ref(null)
+const mobileDrawerRef = ref(null)
+const mobileSidebarRef = ref(null)
+const desktopSidebarRef = ref(null)
+const mainContentRef = ref(null)
+const logoutModal = ref(null)
+
+let desktopMql = null
+let pendingPostNavFocus = false
 
 router.isReady().then(() => {
   routerReady.value = true
@@ -37,62 +54,176 @@ router.isReady().then(() => {
 
 const isStandaloneRoute = computed(() => route.name === 'login' || route.name === 'print')
 
-const navItems = computed(() => [
-  { to: '/', label: tr('ภาพรวมระบบ', 'Dashboard'), icon: LayoutDashboard },
-  { to: '/guide', label: tr('คู่มือและโครงสร้างข้อมูล', 'Guide & Schemas'), icon: BookOpen },
-  { to: '/upload', label: tr('1. นำเข้าข้อมูล (9 ตาราง)', '1. Import Data (9 Tables)'), icon: Upload },
-  { to: '/validate', label: tr('2. ตรวจสอบและแก้ข้อมูล', '2. Validate & Clean'), icon: CheckSquare },
-  { to: '/generate', label: tr('3. จัดตารางสอนอัตโนมัติ', '3. Generate Schedule'), icon: Cpu },
-  { to: '/timetable', label: tr('4. ดูและปรับแก้ตาราง', '4. Interactive Timetable'), icon: CalendarRange },
-  { to: '/export', label: tr('5. ส่งออกเอกสาร', '5. Export Documents'), icon: Download },
-])
+// Real current term from dataset store (never fictional; omit demo label unless dev demo active)
+const headerContextLabel = computed(() => {
+  const term = String(dataset.workspaceLabel || '').trim()
+  return term || tr('ระบบจัดตารางสอนอาชีวศึกษา', 'Vocational Timetable Scheduler')
+})
 
-function isActive(path) {
-  if (path === '/') return route.path === '/'
-  return route.path.startsWith(path)
+const isDevDemoSession = computed(() => auth.authStatus === 'demo')
+
+const showStaleScheduleBanner = computed(
+  () =>
+    (route.name === 'timetable' || route.name === 'export') &&
+    schedule.hasValidResult &&
+    schedule.rulesChangedSinceRun,
+)
+
+const validationIssueCount = computed(() => {
+  if (dataset.validationState?.status !== 'issues') return 0
+  return Array.isArray(dataset.validationState?.errors) ? dataset.validationState.errors.length : 0
+})
+
+function toggleDesktopSidebar() {
+  sidebarCollapsed.value = !sidebarCollapsed.value
+  writeCollapsedPreference(sidebarCollapsed.value)
+}
+
+function setBodyScrollLock(locked) {
+  if (typeof document === 'undefined') return
+  document.body.style.overflow = locked ? 'hidden' : ''
+}
+
+function openMobileDrawer() {
+  mobileDrawerOpen.value = true
+  setBodyScrollLock(true)
+  nextTick(() => {
+    mobileSidebarRef.value?.focusInitial?.()
+  })
 }
 
 function closeMobileDrawer(restoreFocus = false) {
+  if (!mobileDrawerOpen.value) return
+  mobileSidebarRef.value?.closeAccountMenu?.(false)
   mobileDrawerOpen.value = false
+  setBodyScrollLock(false)
   if (restoreFocus) {
     nextTick(() => mobileMenuBtnRef.value?.focus())
   }
 }
 
-async function handleLogout() {
+function getFocusableElements(container) {
+  if (!container) return []
+  const selector = [
+    'a[href]',
+    'button:not([disabled])',
+    'input:not([disabled])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(', ')
+  return Array.from(container.querySelectorAll(selector)).filter((el) => el.offsetParent !== null)
+}
+
+function handleWindowKeydown(event) {
+  if (!mobileDrawerOpen.value) return
+
+  if (event.key === 'Escape') {
+    // Nested account menu dismisses first before closing the mobile drawer (Section 4)
+    if (mobileSidebarRef.value?.isAccountMenuOpen?.()) {
+      mobileSidebarRef.value.closeAccountMenu(true)
+      return
+    }
+    closeMobileDrawer(true)
+    return
+  }
+
+  if (event.key === 'Tab') {
+    const focusables = getFocusableElements(mobileDrawerRef.value)
+    if (!focusables.length) return
+    const first = focusables[0]
+    const last = focusables[focusables.length - 1]
+    const active = document.activeElement
+    if (event.shiftKey) {
+      if (active === first || !mobileDrawerRef.value?.contains(active)) {
+        event.preventDefault()
+        last.focus()
+      }
+    } else if (active === last || !mobileDrawerRef.value?.contains(active)) {
+      event.preventDefault()
+      first.focus()
+    }
+  }
+}
+
+function handleDesktopBreakpointChange(event) {
+  if (event.matches && mobileDrawerOpen.value) {
+    closeMobileDrawer(false)
+  }
+}
+
+function focusNewPageDestination() {
+  nextTick(() => {
+    const heading = mainContentRef.value?.querySelector('h1')
+    if (heading) {
+      if (!heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1')
+      heading.focus({ preventScroll: true })
+    } else {
+      mainContentRef.value?.focus({ preventScroll: true })
+    }
+  })
+}
+
+function handleSidebarNavigate(fromMobile) {
+  if (fromMobile) {
+    pendingPostNavFocus = true
+    closeMobileDrawer(false)
+  }
+}
+
+async function handleLogout(triggerEl) {
   const confirmed = await logoutModal.value?.ask(
     tr('คุณต้องการออกจากระบบใช่หรือไม่?', 'Are you sure you want to sign out?'),
-    tr('ออกจากระบบ', 'Sign Out'),
+    tr('ออกจากระบบ', 'Sign out'),
     {
-      title: tr('ยืนยันการออกจากระบบ', 'Confirm Sign Out'),
+      title: tr('ยืนยันการออกจากระบบ', 'Confirm sign out'),
       tone: 'danger',
     },
   )
-  if (!confirmed) return
-  mobileDrawerOpen.value = false
+  if (!confirmed) {
+    // Canceling preserves session and restores focus cleanly to the account trigger (Section 3)
+    nextTick(() => {
+      if (triggerEl && typeof triggerEl.focus === 'function' && document.contains(triggerEl)) {
+        triggerEl.focus()
+      } else if (mobileDrawerOpen.value) {
+        mobileSidebarRef.value?.focusAccountTrigger?.()
+      } else {
+        desktopSidebarRef.value?.focusAccountTrigger?.()
+      }
+    })
+    return
+  }
+
+  closeMobileDrawer(false)
   await auth.logout()
   router.replace({ name: 'login' })
-}
-
-function handleKeydown(event) {
-  if (event.key === 'Escape' && mobileDrawerOpen.value) {
-    closeMobileDrawer(true)
-  }
 }
 
 watch(
   () => route.fullPath,
   () => {
-    mobileDrawerOpen.value = false
+    if (mobileDrawerOpen.value) {
+      closeMobileDrawer(false)
+    }
+    if (pendingPostNavFocus) {
+      pendingPostNavFocus = false
+      focusNewPageDestination()
+    }
   },
 )
 
 onMounted(() => {
-  window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('keydown', handleWindowKeydown)
+  if (typeof window !== 'undefined' && window.matchMedia) {
+    desktopMql = window.matchMedia(DESKTOP_MEDIA_QUERY)
+    desktopMql.addEventListener?.('change', handleDesktopBreakpointChange)
+  }
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('keydown', handleWindowKeydown)
+  desktopMql?.removeEventListener?.('change', handleDesktopBreakpointChange)
+  setBodyScrollLock(false)
 })
 </script>
 
@@ -114,227 +245,183 @@ onBeforeUnmount(() => {
   <RouterView v-else-if="isStandaloneRoute" />
 
   <div v-else class="min-h-dvh">
-    <!-- Desktop Collapsible Sidebar (76px -> 256px over 300ms, labels 200ms) -->
-    <aside
-      class="sidebar-surface group fixed inset-y-0 left-0 z-30 hidden w-[76px] flex-col overflow-hidden shadow-lg transition-[width] duration-300 hover:w-64 focus-within:w-64 md:flex"
-      :aria-label="tr('เมนูหลัก', 'Main navigation')"
+    <!-- Main Authenticated Workspace Shell (background becomes inert while mobile drawer is open) -->
+    <div
+      class="app-workspace-shell"
+      :style="{ '--sidebar-w': sidebarCollapsed ? '68px' : '238px' }"
+      :inert="mobileDrawerOpen || undefined"
     >
-      <div class="flex items-center gap-3 px-4 py-5">
-        <div class="sidebar-logo">
-          <CalendarDays class="size-5" />
-        </div>
-        <div class="min-w-0 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
-          <p class="truncate text-sm font-bold text-white">{{ tr('จัดตารางสอน AI', 'Vocational AI') }}</p>
-          <p class="truncate text-[11px] text-emerald-200">{{ tr('วิทยาลัยอาชีวศึกษา', 'Scheduler') }}</p>
-        </div>
-      </div>
+      <!-- Desktop Reserved Sidebar Column (238px expanded / 68px collapsed — never overlays workspace) -->
+      <aside
+        class="app-desktop-rail hidden md:block"
+        :aria-label="tr('แถบเมนูด้านข้าง', 'Sidebar navigation')"
+      >
+        <WorkspaceSidebar
+          ref="desktopSidebarRef"
+          :collapsed="sidebarCollapsed"
+          @toggle-collapse="toggleDesktopSidebar"
+          @request-logout="handleLogout"
+          @navigate="handleSidebarNavigate(false)"
+        />
+      </aside>
 
-      <nav class="flex-1 space-y-1 overflow-y-auto px-3 py-2">
-        <RouterLink
-          v-for="item in navItems"
-          :key="item.to"
-          :to="item.to"
-          class="sidebar-link"
-          :class="{ 'sidebar-active': isActive(item.to) }"
-          :title="item.label"
-        >
-          <component :is="item.icon" class="size-5 shrink-0" />
-          <span class="whitespace-nowrap opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
-            {{ item.label }}
-          </span>
-        </RouterLink>
-      </nav>
+      <!-- Right Workspace Column (Header + Main Content) -->
+      <div class="flex min-h-dvh min-w-0 flex-col">
+        <!-- Unified Top Bar: Term/Brand Left, Single Locale & Theme Controls Right (64px Desktop / 56px Mobile) -->
+        <header class="app-topbar sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3.5 sm:px-6 md:h-16">
+          <div class="flex min-w-0 items-center gap-2.5">
+            <!-- Mobile Drawer Opener (44px touch target) -->
+            <button
+              ref="mobileMenuBtnRef"
+              type="button"
+              class="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 md:hidden"
+              :aria-label="tr('เปิดเมนูนำทาง', 'Open navigation menu')"
+              :aria-expanded="mobileDrawerOpen"
+              aria-controls="mobile-nav-drawer"
+              @click="openMobileDrawer"
+            >
+              <Menu class="size-5" aria-hidden="true" />
+            </button>
 
-      <div class="space-y-1 border-t border-white/15 px-3 py-3">
-        <div class="flex items-center gap-3 px-3 py-2 text-emerald-100">
-          <UserCircle2 class="size-5 shrink-0 text-emerald-200" />
-          <div class="min-w-0 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
-            <p class="truncate text-xs font-semibold text-white">
-              {{ auth.user?.displayName || tr('ผู้ใช้งาน', 'User') }}
+            <!-- Mobile Brand Mark -->
+            <span
+              class="inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary-50 text-primary-700 md:hidden"
+              aria-hidden="true"
+            >
+              <CalendarDays class="size-4" />
+            </span>
+
+            <p class="truncate text-sm font-semibold text-slate-800 md:text-[15px]">
+              <span class="md:hidden">{{ tr('จัดตารางสอน AI', 'AI Scheduler') }}</span>
+              <span class="hidden md:inline">{{ headerContextLabel }}</span>
             </p>
-            <p class="truncate text-[11px] text-emerald-200">
-              {{ auth.backendOnline ? tr('เชื่อมต่อเซิร์ฟเวอร์', 'API Connected') : tr('โหมดออฟไลน์ในเครื่อง', 'Local Mode') }}
-            </p>
+
+            <span
+              v-if="isDevDemoSession"
+              class="hidden rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 sm:inline-flex"
+            >
+              {{ tr('โหมดพัฒนา', 'Dev Preview') }}
+            </span>
           </div>
-        </div>
 
-        <button
-          type="button"
-          class="sidebar-link w-full cursor-pointer text-left"
-          :aria-label="tr('สลับภาษาไทย/อังกฤษ', 'Switch Thai/English language')"
-          @click="toggleLang"
-        >
-          <Languages class="size-5 shrink-0" />
-          <span class="whitespace-nowrap opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
-            {{ lang === 'th' ? 'ภาษา: ไทย → EN' : 'Language: EN → ไทย' }}
-          </span>
-        </button>
+          <!-- Single shared Language & Theme Controls in Top Bar -->
+          <div class="shrink-0">
+            <PreferenceControls variant="surface" compact />
+          </div>
+        </header>
 
-        <button
-          type="button"
-          class="sidebar-link w-full cursor-pointer text-left"
-          :aria-label="isDark ? tr('สลับเป็นโหมดสว่าง', 'Switch to light mode') : tr('สลับเป็นโหมดมืด', 'Switch to dark mode')"
-          @click="toggleTheme"
+        <!-- Main Workspace Content -->
+        <main
+          ref="mainContentRef"
+          tabindex="-1"
+          class="min-w-0 flex-1 px-4 py-6 focus:outline-none sm:px-6 md:px-8 md:py-7"
         >
-          <Sun v-if="isDark" class="size-5 shrink-0" />
-          <Moon v-else class="size-5 shrink-0" />
-          <span class="whitespace-nowrap opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
-            {{ isDark ? tr('โหมดสว่าง', 'Light Mode') : tr('โหมดมืด', 'Dark Mode') }}
-          </span>
-        </button>
+          <!-- Contextual Stale-Schedule Notice on View/Export when Data or Rules Changed (S04, S05) -->
+          <div
+            v-if="showStaleScheduleBanner"
+            role="status"
+            class="mx-auto mb-5 flex max-w-[1600px] flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+          >
+            <div class="flex min-w-0 items-start gap-2.5">
+              <AlertTriangle class="mt-0.5 size-4 shrink-0 text-amber-700" aria-hidden="true" />
+              <p class="leading-snug">
+                <span class="font-semibold">
+                  {{
+                    tr(
+                      'ข้อมูลหรือเงื่อนไขเปลี่ยนหลังจัดตารางครั้งล่าสุด',
+                      'Data or rules changed since the last run.',
+                    )
+                  }}
+                </span>
+                <span v-if="validationIssueCount > 0" class="ml-1.5">
+                  {{
+                    tr(
+                      `(พบข้อผิดพลาด ${validationIssueCount} จุด)`,
+                      `(${validationIssueCount === 1 ? '1 issue to fix' : `${validationIssueCount} issues to fix`})`,
+                    )
+                  }}
+                </span>
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <RouterLink
+                v-if="validationIssueCount > 0"
+                to="/validate"
+                class="inline-flex min-h-9 items-center rounded-lg border border-amber-400 bg-white px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              >
+                {{ tr('กลับไปแก้ข้อมูล', 'Review issues') }}
+              </RouterLink>
+              <RouterLink
+                to="/generate"
+                class="inline-flex min-h-9 items-center rounded-lg bg-primary-700 px-3 text-xs font-semibold text-white hover:bg-primary-800"
+              >
+                {{ tr('จัดตารางใหม่', 'Regenerate schedule') }}
+              </RouterLink>
+            </div>
+          </div>
 
-        <button
-          type="button"
-          class="sidebar-link w-full cursor-pointer text-left text-rose-200 hover:bg-rose-500/20 hover:text-white"
-          :aria-label="tr('ออกจากระบบ', 'Sign out')"
-          @click="handleLogout"
-        >
-          <LogOut class="size-5 shrink-0" />
-          <span class="whitespace-nowrap opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
-            {{ tr('ออกจากระบบ', 'Sign Out') }}
-          </span>
-        </button>
+          <RouterView />
+        </main>
       </div>
-    </aside>
+    </div>
 
-    <!-- Mobile 56px Top Header -->
-    <header class="sidebar-surface fixed inset-x-0 top-0 z-30 flex h-14 items-center justify-between px-4 shadow-md md:hidden">
-      <div class="flex min-w-0 items-center gap-2.5">
-        <button
-          ref="mobileMenuBtnRef"
-          type="button"
-          class="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl text-emerald-100 hover:bg-white/10"
-          :aria-label="tr('เปิดเมนูนำทาง', 'Open navigation menu')"
-          :aria-expanded="mobileDrawerOpen"
-          @click="mobileDrawerOpen = true"
-        >
-          <Menu class="size-5" />
-        </button>
-        <div class="flex min-w-0 items-center gap-2">
-          <CalendarDays class="size-5 shrink-0 text-emerald-200" />
-          <span class="truncate text-sm font-bold text-white">
-            {{ tr('จัดตารางสอนอาชีวะ AI', 'Vocational AI Scheduler') }}
-          </span>
-        </div>
-      </div>
-      <PreferenceControls variant="sidebar" compact class="!w-auto !border-none !bg-transparent !p-0" />
-    </header>
-
-    <!-- Mobile Drawer (up to 85vw) -->
-    <div v-if="mobileDrawerOpen" class="fixed inset-0 z-40 md:hidden">
+    <!-- Modal Mobile Navigation Drawer (up to 86vw, capped at 268px, focus-trapped) -->
+    <div
+      v-if="mobileDrawerOpen"
+      id="mobile-nav-drawer"
+      class="fixed inset-0 z-40 md:hidden"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="tr('เมนูนำทางมือถือ', 'Mobile navigation')"
+    >
       <div
-        class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
+        class="fixed inset-0 bg-slate-950/55"
         aria-hidden="true"
         @click="closeMobileDrawer(true)"
       />
       <aside
-        class="sidebar-surface fixed inset-y-0 left-0 z-50 flex w-[85vw] max-w-xs flex-col p-4 shadow-2xl"
-        :aria-label="tr('เมนูนำทางมือถือ', 'Mobile navigation')"
+        ref="mobileDrawerRef"
+        class="fixed inset-y-0 left-0 z-50 w-[86vw] max-w-[268px] shadow-2xl"
       >
-        <div class="flex items-center justify-between pb-4">
-          <div class="flex min-w-0 items-center gap-3">
-            <div class="sidebar-logo">
-              <CalendarDays class="size-5" />
-            </div>
-            <div class="min-w-0">
-              <p class="truncate text-sm font-bold text-white">
-                {{ tr('จัดตารางสอน AI', 'Vocational AI') }}
-              </p>
-              <p class="truncate text-xs text-emerald-200">
-                {{ auth.user?.displayName || tr('ผู้ใช้งาน', 'User') }}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            class="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-emerald-100 hover:bg-white/10"
-            :aria-label="tr('ปิดเมนู', 'Close menu')"
-            @click="closeMobileDrawer(true)"
-          >
-            <X class="size-5" />
-          </button>
-        </div>
-
-        <nav class="flex-1 space-y-1 overflow-y-auto py-2">
-          <RouterLink
-            v-for="item in navItems"
-            :key="item.to"
-            :to="item.to"
-            class="sidebar-link"
-            :class="{ 'sidebar-active': isActive(item.to) }"
-          >
-            <component :is="item.icon" class="size-5 shrink-0" />
-            <span>{{ item.label }}</span>
-          </RouterLink>
-        </nav>
-
-        <div class="space-y-3 border-t border-white/15 pt-4">
-          <PreferenceControls variant="sidebar" />
-          <button
-            type="button"
-            class="sidebar-link w-full cursor-pointer justify-center bg-white/10 text-rose-100 hover:bg-rose-500/25"
-            @click="handleLogout"
-          >
-            <LogOut class="size-4" />
-            <span>{{ tr('ออกจากระบบ', 'Sign Out') }}</span>
-          </button>
-        </div>
+        <WorkspaceSidebar
+          ref="mobileSidebarRef"
+          mobile
+          @close-mobile="closeMobileDrawer(true)"
+          @request-logout="handleLogout"
+          @navigate="handleSidebarNavigate(true)"
+        />
       </aside>
     </div>
-
-    <!-- Main Workspace -->
-    <main class="px-4 pb-10 pt-20 md:pl-[100px] md:pr-8 md:pt-8">
-      <RouterView />
-    </main>
 
     <ActionModal ref="logoutModal" />
   </div>
 </template>
 
-<style scoped>
-.sidebar-surface {
-  background: linear-gradient(165deg, #064e3b 0%, #073d35 48%, #102b29 100%);
-  color: white;
+<style>
+.app-workspace-shell {
+  min-height: 100dvh;
 }
 
-.sidebar-logo {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  flex-shrink: 0;
-  border-radius: 13px;
-  color: #d1fae5;
-  background: rgba(110, 231, 183, 0.14);
-  border: 1px solid rgba(167, 243, 208, 0.22);
+@media (min-width: 768px) {
+  .app-workspace-shell {
+    display: grid;
+    grid-template-columns: var(--sidebar-w, 238px) minmax(0, 1fr);
+    transition: grid-template-columns 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .app-desktop-rail {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    height: 100dvh;
+    width: var(--sidebar-w, 238px);
+    overflow: visible;
+    transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
 }
 
-.sidebar-link {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 11px 12px;
-  min-height: 44px;
-  border-radius: 12px;
-  color: #d1e6df;
-  font-size: 14px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: background 0.18s, color 0.18s;
-}
-
-.sidebar-link:hover {
-  background: rgba(255, 255, 255, 0.09);
-  color: white;
-}
-
-.sidebar-link.sidebar-active {
-  color: #073d35;
-  background: #a7f3d0;
-  font-weight: 700;
-}
-
-.sidebar-link:focus-visible {
-  outline-color: #a7f3d0;
+:root[data-theme="dark"] .app-topbar {
+  background-color: #101c19;
+  border-color: #243833;
 }
 </style>
