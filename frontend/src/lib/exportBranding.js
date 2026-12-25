@@ -5,9 +5,6 @@ export function loadExportBranding(defaultTerm = '') {
     institutionName: '',
     logoDataUrl: '',
     termLabel: defaultTerm || '',
-    dateRangeNote: '',
-    advisorName: '',
-    homeroomNote: 'โฮมรูม',
   }
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
@@ -17,9 +14,6 @@ export function loadExportBranding(defaultTerm = '') {
       institutionName: String(parsed?.institutionName || ''),
       logoDataUrl: String(parsed?.logoDataUrl || ''),
       termLabel: String(parsed?.termLabel || defaultTerm || ''),
-      dateRangeNote: String(parsed?.dateRangeNote || ''),
-      advisorName: String(parsed?.advisorName || ''),
-      homeroomNote: parsed?.homeroomNote !== undefined ? String(parsed.homeroomNote) : 'โฮมรูม',
     }
   } catch {
     return fallback
@@ -34,9 +28,6 @@ export function saveExportBranding(branding) {
         institutionName: String(branding?.institutionName || ''),
         logoDataUrl: String(branding?.logoDataUrl || ''),
         termLabel: String(branding?.termLabel || ''),
-        dateRangeNote: String(branding?.dateRangeNote || ''),
-        advisorName: String(branding?.advisorName || ''),
-        homeroomNote: String(branding?.homeroomNote ?? ''),
       }),
     )
     return true
@@ -87,9 +78,6 @@ export function convertLogoFileToPngDataUrl(file) {
   })
 }
 
-/**
- * Format Thai day label with prefix "วัน..." (matches official สอศ. sheet style).
- */
 export function formatOfficialThaiDay(day) {
   const s = String(day || '').trim()
   if (!s) return ''
@@ -100,9 +88,6 @@ export function formatOfficialThaiDay(day) {
   return s
 }
 
-/**
- * Parse Thai termLabel such as "ภาคเรียนที่ 1 ปีการศึกษา 2569" into { term, year } when possible.
- */
 export function parseTermAndYear(termLabel) {
   const raw = String(termLabel || '').trim()
   if (!raw) return { term: '', year: '', raw: '' }

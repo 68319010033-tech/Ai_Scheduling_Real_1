@@ -73,9 +73,6 @@ export async function exportTimetableExcel({
   institutionName = '',
   logoDataUrl = '',
   termLabel = '',
-  dateRangeNote = '',
-  advisorName = '',
-  homeroomNote = 'โฮมรูม',
   filename = 'vocational-timetables.xlsx',
 }) {
   const ctx = buildSchedulingContext(tables)
@@ -153,30 +150,28 @@ export async function exportTimetableExcel({
       },
     })
 
-    // 14 balanced columns matching the official สอศ. sheet:
-    // Col 1 (Day), Col 2 (Pre-P1), Cols 3..14 (Periods 1..12 where Col 7 = Period 5 Lunch)
+    // 13 balanced columns: Col 1 (Day), Cols 2..13 (Periods 1..12 where Col 6 = Period 5 Lunch)
     ws.columns = [
-      { width: 13 }, // 1: วัน/คาบ/เวลา
-      { width: 8 },  // 2: ก่อนคาบแรก
-      { width: 12 }, // 3: คาบ 1
-      { width: 12 }, // 4: คาบ 2
-      { width: 12 }, // 5: คาบ 3
-      { width: 12 }, // 6: คาบ 4
-      { width: 11 }, // 7: คาบ 5 (พัก)
-      { width: 12 }, // 8: คาบ 6
-      { width: 12 }, // 9: คาบ 7
-      { width: 12 }, // 10: คาบ 8
-      { width: 12 }, // 11: คาบ 9
-      { width: 12 }, // 12: คาบ 10
-      { width: 12 }, // 13: คาบ 11
-      { width: 12 }, // 14: คาบ 12
+      { width: 14 }, // 1: วัน/คาบ/เวลา
+      { width: 12 }, // 2: คาบ 1
+      { width: 12 }, // 3: คาบ 2
+      { width: 12 }, // 4: คาบ 3
+      { width: 12 }, // 5: คาบ 4
+      { width: 11 }, // 6: คาบ 5 (พัก)
+      { width: 12 }, // 7: คาบ 6
+      { width: 12 }, // 8: คาบ 7
+      { width: 12 }, // 9: คาบ 8
+      { width: 12 }, // 10: คาบ 9
+      { width: 12 }, // 11: คาบ 10
+      { width: 12 }, // 12: คาบ 11
+      { width: 12 }, // 13: คาบ 12
     ]
 
     // Top Summary Block uses 10 rows minimum (Row 1 = Header, Rows 2..10 = 9 subject rows)
     const leftRowCount = Math.max(9, Math.ceil((summaryRows.length + 1) / 2))
     const topBlockEndRow = 1 + leftRowCount
 
-    // --- Top-Left Branding & Metadata (Cols 1..4) ---
+    // --- Top-Left Branding & Metadata (Cols 1..3) ---
     if (logoImageId !== null) {
       ws.addImage(logoImageId, {
         tl: { col: 0.15, row: 0.2 },
@@ -184,23 +179,17 @@ export async function exportTimetableExcel({
       })
     }
 
-    ws.mergeCells(1, 2, 1, 4)
+    ws.mergeCells(1, 2, 1, 3)
     const instCell = ws.getCell(1, 2)
     instCell.value = institutionName.trim() || docTitle
     instCell.font = { name: 'Sarabun', size: 13, bold: true }
     instCell.alignment = { horizontal: 'center', vertical: 'middle' }
 
-    ws.mergeCells(2, 2, 2, 4)
+    ws.mergeCells(2, 2, 2, 3)
     const titleCell = ws.getCell(2, 2)
     titleCell.value = institutionName.trim() ? docTitle : ''
     titleCell.font = { name: 'Sarabun', size: 11.5, bold: true }
     titleCell.alignment = { horizontal: 'center', vertical: 'middle' }
-
-    ws.mergeCells(3, 2, 3, 4)
-    const dateCell = ws.getCell(3, 2)
-    dateCell.value = dateRangeNote.trim()
-    dateCell.font = { name: 'Sarabun', size: 9.5 }
-    dateCell.alignment = { horizontal: 'center', vertical: 'middle' }
 
     const metaRows = [
       termInfo.year
@@ -209,7 +198,6 @@ export async function exportTimetableExcel({
           ? ['ภาคเรียน', termInfo.raw]
           : null,
       [primaryLabel, primaryValue],
-      advisorName.trim() ? ['ครูที่ปรึกษา', advisorName.trim()] : null,
       countValue ? [countLabel, countValue] : null,
     ].filter(Boolean)
 
@@ -220,17 +208,14 @@ export async function exportTimetableExcel({
       kCell.font = { name: 'Sarabun', size: 10, bold: true }
       kCell.alignment = { horizontal: 'left', vertical: 'middle' }
 
-      ws.mergeCells(r, 2, r, 4)
+      ws.mergeCells(r, 2, r, 3)
       const vCell = ws.getCell(r, 2)
       vCell.value = String(v)
       vCell.font = { name: 'Sarabun', size: 10 }
       vCell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true }
     })
 
-    // --- Top-Right 2-Column Subject Summary (Cols 5..9 Left Half | Cols 10..14 Right Half) ---
-    // Each half uses 5 columns: Code (1), Name (2 merged), T/P/C/H compactly mapped:
-    // Left half: Col 5 = รหัสวิชา, Col 6-7 = ชื่อวิชา, Col 8 = ท-ป-น, Col 9 = ช
-    // Right half: Col 10 = รหัสวิชา, Col 11-12 = ชื่อวิชา, Col 13 = ท-ป-น, Col 14 = ช
+    // --- Top-Right 2-Column Subject Summary (Cols 4..8 Left Half | Cols 9..13 Right Half) ---
     ws.getRow(1).height = 22
     const writeSummaryHeader = (startCol) => {
       ws.getCell(1, startCol).value = 'รหัสวิชา'
@@ -246,8 +231,8 @@ export async function exportTimetableExcel({
         cell.border = THIN_BORDER
       }
     }
-    writeSummaryHeader(5)
-    writeSummaryHeader(10)
+    writeSummaryHeader(4)
+    writeSummaryHeader(9)
 
     const leftSubjects = summaryRows.slice(0, leftRowCount)
     const rightSubjects = summaryRows.slice(leftRowCount)
@@ -259,61 +244,61 @@ export async function exportTimetableExcel({
       const left = leftSubjects[i] || null
       const right = !isLast ? rightSubjects[i] || null : null
 
-      // Left half
-      ws.mergeCells(r, 6, r, 7)
-      ws.getCell(r, 5).value = left ? String(left.subject_id) : ''
-      ws.getCell(r, 5).alignment = { horizontal: 'center', vertical: 'middle' }
-      ws.getCell(r, 5).font = { name: 'Sarabun', size: 9.5, bold: Boolean(left) }
+      // Left half (Cols 4..8)
+      ws.mergeCells(r, 5, r, 6)
+      ws.getCell(r, 4).value = left ? String(left.subject_id) : ''
+      ws.getCell(r, 4).alignment = { horizontal: 'center', vertical: 'middle' }
+      ws.getCell(r, 4).font = { name: 'Sarabun', size: 9.5, bold: Boolean(left) }
 
-      ws.getCell(r, 6).value = left ? String(left.subject_name) : ''
-      ws.getCell(r, 6).alignment = { horizontal: 'left', vertical: 'middle' }
-      ws.getCell(r, 6).font = { name: 'Sarabun', size: 9.5 }
+      ws.getCell(r, 5).value = left ? String(left.subject_name) : ''
+      ws.getCell(r, 5).alignment = { horizontal: 'left', vertical: 'middle' }
+      ws.getCell(r, 5).font = { name: 'Sarabun', size: 9.5 }
 
-      ws.getCell(r, 8).value = left ? `${left.theory}-${left.practice}-${left.credits}` : ''
+      ws.getCell(r, 7).value = left ? `${left.theory}-${left.practice}-${left.credits}` : ''
+      ws.getCell(r, 7).alignment = { horizontal: 'center', vertical: 'middle' }
+      ws.getCell(r, 7).font = { name: 'Sarabun', size: 9.5 }
+
+      ws.getCell(r, 8).value = left ? left.total_periods : ''
       ws.getCell(r, 8).alignment = { horizontal: 'center', vertical: 'middle' }
       ws.getCell(r, 8).font = { name: 'Sarabun', size: 9.5 }
 
-      ws.getCell(r, 9).value = left ? left.total_periods : ''
-      ws.getCell(r, 9).alignment = { horizontal: 'center', vertical: 'middle' }
-      ws.getCell(r, 9).font = { name: 'Sarabun', size: 9.5 }
-
-      // Right half
+      // Right half (Cols 9..13)
       if (isLast) {
-        ws.mergeCells(r, 10, r, 12)
-        ws.getCell(r, 10).value = 'รวม'
-        ws.getCell(r, 10).alignment = { horizontal: 'center', vertical: 'middle' }
-        ws.getCell(r, 10).font = { name: 'Sarabun', size: 10, bold: true }
-        ws.getCell(r, 10).fill = HEADER_FILL
+        ws.mergeCells(r, 9, r, 11)
+        ws.getCell(r, 9).value = 'รวม'
+        ws.getCell(r, 9).alignment = { horizontal: 'center', vertical: 'middle' }
+        ws.getCell(r, 9).font = { name: 'Sarabun', size: 10, bold: true }
+        ws.getCell(r, 9).fill = HEADER_FILL
 
-        ws.getCell(r, 13).value = `${totals.theory}-${totals.practice}-${totals.credits}`
+        ws.getCell(r, 12).value = `${totals.theory}-${totals.practice}-${totals.credits}`
+        ws.getCell(r, 12).alignment = { horizontal: 'center', vertical: 'middle' }
+        ws.getCell(r, 12).font = { name: 'Sarabun', size: 10, bold: true }
+        ws.getCell(r, 12).fill = HEADER_FILL
+
+        ws.getCell(r, 13).value = totals.hours
         ws.getCell(r, 13).alignment = { horizontal: 'center', vertical: 'middle' }
         ws.getCell(r, 13).font = { name: 'Sarabun', size: 10, bold: true }
         ws.getCell(r, 13).fill = HEADER_FILL
-
-        ws.getCell(r, 14).value = totals.hours
-        ws.getCell(r, 14).alignment = { horizontal: 'center', vertical: 'middle' }
-        ws.getCell(r, 14).font = { name: 'Sarabun', size: 10, bold: true }
-        ws.getCell(r, 14).fill = HEADER_FILL
       } else {
-        ws.mergeCells(r, 11, r, 12)
-        ws.getCell(r, 10).value = right ? String(right.subject_id) : ''
-        ws.getCell(r, 10).alignment = { horizontal: 'center', vertical: 'middle' }
-        ws.getCell(r, 10).font = { name: 'Sarabun', size: 9.5, bold: Boolean(right) }
+        ws.mergeCells(r, 10, r, 11)
+        ws.getCell(r, 9).value = right ? String(right.subject_id) : ''
+        ws.getCell(r, 9).alignment = { horizontal: 'center', vertical: 'middle' }
+        ws.getCell(r, 9).font = { name: 'Sarabun', size: 9.5, bold: Boolean(right) }
 
-        ws.getCell(r, 11).value = right ? String(right.subject_name) : ''
-        ws.getCell(r, 11).alignment = { horizontal: 'left', vertical: 'middle' }
-        ws.getCell(r, 11).font = { name: 'Sarabun', size: 9.5 }
+        ws.getCell(r, 10).value = right ? String(right.subject_name) : ''
+        ws.getCell(r, 10).alignment = { horizontal: 'left', vertical: 'middle' }
+        ws.getCell(r, 10).font = { name: 'Sarabun', size: 9.5 }
 
-        ws.getCell(r, 13).value = right ? `${right.theory}-${right.practice}-${right.credits}` : ''
+        ws.getCell(r, 12).value = right ? `${right.theory}-${right.practice}-${right.credits}` : ''
+        ws.getCell(r, 12).alignment = { horizontal: 'center', vertical: 'middle' }
+        ws.getCell(r, 12).font = { name: 'Sarabun', size: 9.5 }
+
+        ws.getCell(r, 13).value = right ? right.total_periods : ''
         ws.getCell(r, 13).alignment = { horizontal: 'center', vertical: 'middle' }
         ws.getCell(r, 13).font = { name: 'Sarabun', size: 9.5 }
-
-        ws.getCell(r, 14).value = right ? right.total_periods : ''
-        ws.getCell(r, 14).alignment = { horizontal: 'center', vertical: 'middle' }
-        ws.getCell(r, 14).font = { name: 'Sarabun', size: 9.5 }
       }
 
-      applyBoxBorder(ws, r, 5, r, 14)
+      applyBoxBorder(ws, r, 4, r, 13)
     }
 
     // --- Official 12-Period Grid Header (2 rows: period number + time) ---
@@ -324,17 +309,15 @@ export async function exportTimetableExcel({
 
     ws.mergeCells(hdrRow1, 1, hdrRow2, 1)
     ws.getCell(hdrRow1, 1).value = 'วัน/คาบ/เวลา'
-    ws.mergeCells(hdrRow1, 2, hdrRow2, 2)
-    ws.getCell(hdrRow1, 2).value = 'ก่อนคาบแรก'
 
     OFFICIAL_SLOT_HEADERS.forEach((slot, idx) => {
-      const col = 3 + idx
+      const col = 2 + idx
       ws.getCell(hdrRow1, col).value = slot.col
       ws.getCell(hdrRow2, col).value = slot.time
     })
 
     for (let r = hdrRow1; r <= hdrRow2; r += 1) {
-      for (let c = 1; c <= 14; c += 1) {
+      for (let c = 1; c <= 13; c += 1) {
         const cell = ws.getCell(r, c)
         cell.font = { name: 'Sarabun', size: r === hdrRow1 ? 10 : 8.5, bold: true }
         cell.fill = HEADER_FILL
@@ -359,16 +342,8 @@ export async function exportTimetableExcel({
       dayCell.alignment = { horizontal: 'center', vertical: 'middle' }
       dayCell.border = THIN_BORDER
 
-      // Col 2: Pre-P1 (Homeroom on Tuesday)
-      const preCell = ws.getCell(rowNum, 2)
-      const isTuesday = day === 'อังคาร' || day === 'วันอังคาร'
-      preCell.value = isTuesday && homeroomNote.trim() ? homeroomNote.trim() : ''
-      preCell.font = { name: 'Sarabun', size: 9.5 }
-      preCell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }
-      preCell.border = THIN_BORDER
-
-      // Col 7 (Period 5): พัก
-      const lunchCell = ws.getCell(rowNum, 7)
+      // Col 6 (Period 5): พัก
+      const lunchCell = ws.getCell(rowNum, 6)
       lunchCell.value = 'พัก'
       lunchCell.font = { name: 'Sarabun', size: 10.5, bold: true }
       lunchCell.alignment = { horizontal: 'center', vertical: 'middle' }
@@ -420,8 +395,8 @@ export async function exportTimetableExcel({
         }
       }
 
-      fillSlice(morningSlots, 3)
-      fillSlice(afternoonSlots, 8)
+      fillSlice(morningSlots, 2)
+      fillSlice(afternoonSlots, 7)
     })
   }
 

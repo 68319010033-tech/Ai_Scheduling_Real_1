@@ -19,9 +19,6 @@ const orientation = ref('landscape') // 'landscape' (1/page) | 'portrait' (2/pag
 const institutionName = ref('')
 const logoDataUrl = ref('')
 const termLabel = ref('')
-const dateRangeNote = ref('')
-const advisorName = ref('')
-const homeroomNote = ref('โฮมรูม')
 const downloading = ref(false)
 const progressText = ref('')
 
@@ -49,9 +46,6 @@ function buildSheetHtml(entityId) {
     institutionName: institutionName.value,
     logoDataUrl: logoDataUrl.value,
     termLabel: termLabel.value,
-    dateRangeNote: dateRangeNote.value,
-    advisorName: advisorName.value,
-    homeroomNote: homeroomNote.value,
     compact: orientation.value === 'portrait',
   })
 }
@@ -69,9 +63,6 @@ async function handleDownloadPdf() {
       institutionName: institutionName.value,
       logoDataUrl: logoDataUrl.value,
       termLabel: termLabel.value,
-      dateRangeNote: dateRangeNote.value,
-      advisorName: advisorName.value,
-      homeroomNote: homeroomNote.value,
       filename: `timetable-${scopeMode.value}.pdf`,
       onProgress: ({ current, total }) => {
         progressText.value = tr(`กำลังสร้าง PDF หน้า ${current}/${total}...`, `Building PDF page ${current}/${total}...`)
@@ -107,18 +98,12 @@ onMounted(() => {
     institutionName.value = saved.institutionName ?? storedBrand.institutionName
     logoDataUrl.value = saved.logoDataUrl ?? storedBrand.logoDataUrl
     termLabel.value = saved.termLabel ?? storedBrand.termLabel ?? dataset.workspaceLabel
-    dateRangeNote.value = saved.dateRangeNote ?? storedBrand.dateRangeNote
-    advisorName.value = saved.advisorName ?? storedBrand.advisorName
-    homeroomNote.value = saved.homeroomNote ?? storedBrand.homeroomNote
   } else {
     scopeMode.value = 'group'
     entityIds.value = ctx.value.groups.map((g) => g.group_id)
     institutionName.value = storedBrand.institutionName
     logoDataUrl.value = storedBrand.logoDataUrl
     termLabel.value = storedBrand.termLabel || dataset.workspaceLabel
-    dateRangeNote.value = storedBrand.dateRangeNote
-    advisorName.value = storedBrand.advisorName
-    homeroomNote.value = storedBrand.homeroomNote
   }
 })
 </script>

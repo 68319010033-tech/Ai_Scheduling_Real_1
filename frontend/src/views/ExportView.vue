@@ -107,9 +107,6 @@ async function handleScopeConfirm(opts) {
         institutionName: opts.institutionName,
         logoDataUrl: branding.value.logoDataUrl,
         termLabel: opts.termLabel,
-        dateRangeNote: branding.value.dateRangeNote,
-        advisorName: branding.value.advisorName,
-        homeroomNote: branding.value.homeroomNote,
         filename: opts.filename,
       })
       exportNotice.value = {
@@ -126,9 +123,6 @@ async function handleScopeConfirm(opts) {
         institutionName: opts.institutionName,
         logoDataUrl: branding.value.logoDataUrl,
         termLabel: opts.termLabel,
-        dateRangeNote: branding.value.dateRangeNote,
-        advisorName: branding.value.advisorName,
-        homeroomNote: branding.value.homeroomNote,
         filename: opts.filename,
         onProgress: ({ current, total }) => {
           exportProgress.value = tr(`กำลังเรนเดอร์ PDF หน้า ${current} จาก ${total}...`, `Rendering PDF page ${current} of ${total}...`)
@@ -158,9 +152,6 @@ function handleOpenPrintPreview(opts) {
       JSON.stringify({
         ...opts,
         logoDataUrl: branding.value.logoDataUrl,
-        dateRangeNote: branding.value.dateRangeNote,
-        advisorName: branding.value.advisorName,
-        homeroomNote: branding.value.homeroomNote,
       }),
     )
   } catch {
@@ -345,7 +336,7 @@ onMounted(() => {
           </div>
 
           <!-- College Metadata Fields -->
-          <div class="grid gap-3 sm:grid-cols-2 text-xs">
+          <div class="grid content-center gap-3 sm:grid-cols-2 text-xs">
             <div>
               <label for="brand-inst" class="mb-1 block font-semibold text-slate-700">
                 {{ tr('ชื่อวิทยาลัย / สถานศึกษา', 'College / Institution Name') }}
@@ -370,46 +361,6 @@ onMounted(() => {
                 :placeholder="tr('เช่น ภาคเรียนที่ 1 ปีการศึกษา 2569', 'e.g. Term 1 / 2569')"
                 class="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
               />
-            </div>
-
-            <div>
-              <label for="brand-date" class="mb-1 block font-semibold text-slate-700">
-                {{ tr('ข้อความตารางที่ / ช่วงวันที่ (ไม่บังคับ)', 'Schedule No. / Date Range (Optional)') }}
-              </label>
-              <input
-                id="brand-date"
-                v-model="branding.dateRangeNote"
-                type="text"
-                :placeholder="tr('เช่น ตารางที่ 1 วันที่ 20/10/2568 - 27/02/2569', 'e.g. Schedule 1: 20/10/2568 - 27/02/2569')"
-                class="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
-              />
-            </div>
-
-            <div class="grid grid-cols-2 gap-2">
-              <div>
-                <label for="brand-advisor" class="mb-1 block font-semibold text-slate-700">
-                  {{ tr('ครูที่ปรึกษา (ไม่บังคับ)', 'Advisor (Optional)') }}
-                </label>
-                <input
-                  id="brand-advisor"
-                  v-model="branding.advisorName"
-                  type="text"
-                  :placeholder="tr('เว้นว่างได้', 'Optional')"
-                  class="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
-                />
-              </div>
-              <div>
-                <label for="brand-homeroom" class="mb-1 block font-semibold text-slate-700">
-                  {{ tr('ก่อนคาบแรก (อังคาร)', 'Pre-P1 (Tue)') }}
-                </label>
-                <input
-                  id="brand-homeroom"
-                  v-model="branding.homeroomNote"
-                  type="text"
-                  :placeholder="tr('โฮมรูม', 'Homeroom')"
-                  class="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
-                />
-              </div>
             </div>
           </div>
         </div>

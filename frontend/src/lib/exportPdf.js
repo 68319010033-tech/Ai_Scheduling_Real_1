@@ -35,9 +35,6 @@ export function renderFormalSheetHtml({
   institutionName = '',
   logoDataUrl = '',
   termLabel = '',
-  dateRangeNote = '',
-  advisorName = '',
-  homeroomNote = 'โฮมรูม',
   compact = false,
 }) {
   const summaryRows = buildEntitySubjectSummary(entityEntries)
@@ -183,11 +180,8 @@ export function renderFormalSheetHtml({
   const rowsHtml = ctx.days
     .map((day) => {
       const dayEntries = entityEntries.filter((e) => e.day === day)
-      const isTuesday = day === 'อังคาร' || day === 'วันอังคาร'
-      const preText = isTuesday && homeroomNote.trim() ? escapeHtml(homeroomNote.trim()) : ''
       return `<tr style="height:${compact ? '42px' : '60px'};">
         <th style="border:1px solid #111;background:#fff;color:#111;font-weight:700;padding:2px 4px;font-size:${compact ? '8.5px' : '10.5px'};white-space:nowrap;">${escapeHtml(formatOfficialThaiDay(day))}</th>
-        <td style="border:1px solid #111;background:#fff;color:#111;text-align:center;vertical-align:middle;padding:2px;font-size:${compact ? '7.5px' : '9.5px'};line-height:1.2;">${preText}</td>
         ${renderDayCells(day, dayEntries)}
       </tr>`
     })
@@ -210,10 +204,9 @@ export function renderFormalSheetHtml({
           <div style="flex:1;text-align:center;min-width:0;">
             ${institutionName.trim() ? `<div style="font-size:${compact ? '10.5px' : '13px'};font-weight:700;line-height:1.25;">${escapeHtml(institutionName.trim())}</div>` : ''}
             <div style="font-size:${compact ? '9.5px' : '12px'};font-weight:700;line-height:1.25;">${escapeHtml(docTitle)}</div>
-            ${dateRangeNote.trim() ? `<div style="font-size:${compact ? '7.5px' : '9.5px'};line-height:1.25;margin-top:1px;">${escapeHtml(dateRangeNote.trim())}</div>` : ''}
           </div>
         </div>
-        <div style="margin-top:${compact ? '4px' : '8px'};font-size:${metaFontSize};line-height:1.45;">
+        <div style="margin-top:${compact ? '4px' : '8px'};font-size:${metaFontSize};line-height:1.5;">
           ${
             termInfo.year
               ? `<div><strong>ภาคเรียน</strong>&nbsp;${escapeHtml(termInfo.term)}&nbsp;&nbsp;<strong>ปีการศึกษา</strong>&nbsp;${escapeHtml(termInfo.year)}</div>`
@@ -222,7 +215,6 @@ export function renderFormalSheetHtml({
                 : ''
           }
           <div><strong>${escapeHtml(primaryLabel)}</strong>&nbsp;${escapeHtml(primaryValue)}</div>
-          ${advisorName.trim() ? `<div><strong>ครูที่ปรึกษา</strong>&nbsp;${escapeHtml(advisorName.trim())}</div>` : ''}
           ${countValue ? `<div><strong>${escapeHtml(countLabel)}</strong>&nbsp;${escapeHtml(countValue)}</div>` : ''}
         </div>
       </div>
@@ -267,17 +259,15 @@ export function renderFormalSheetHtml({
       </div>
     </div>
 
-    <!-- Bottom Section: Official 12-Period Grid (Pre-P1 + P1..P4 + P5 Lunch + P6..P12) -->
+    <!-- Bottom Section: Official 12-Period Grid (P1..P4 + P5 Lunch + P6..P12) -->
     <table style="width:100%;table-layout:fixed;border-collapse:collapse;border-top:2px solid #111;">
       <colgroup>
-        <col style="width:7.5%;" />
-        <col style="width:4.5%;" />
-        ${OFFICIAL_SLOT_HEADERS.map(() => '<col style="width:7.333%;" />').join('')}
+        <col style="width:8%;" />
+        ${OFFICIAL_SLOT_HEADERS.map(() => '<col style="width:7.666%;" />').join('')}
       </colgroup>
       <thead>
         <tr style="background:#f8fafc;">
           <th rowspan="2" style="border:1px solid #111;padding:2px;font-size:${compact ? '7.5px' : '9.5px'};font-weight:700;">วัน/คาบ/เวลา</th>
-          <th rowspan="2" style="border:1px solid #111;padding:1.5px;font-size:${compact ? '7px' : '8.5px'};font-weight:700;line-height:1.15;">ก่อน<br/>คาบ<br/>แรก</th>
           ${OFFICIAL_SLOT_HEADERS.map(
             (s) => `<th style="border:1px solid #111;padding:1.5px;font-size:${compact ? '8px' : '10px'};font-weight:700;">${s.col}</th>`,
           ).join('')}
@@ -306,9 +296,6 @@ export async function exportTimetablePdfDirect({
   institutionName = '',
   logoDataUrl = '',
   termLabel = '',
-  dateRangeNote = '',
-  advisorName = '',
-  homeroomNote = 'โฮมรูม',
   filename = 'vocational-timetables.pdf',
   onProgress = () => {},
 }) {
@@ -370,9 +357,6 @@ export async function exportTimetablePdfDirect({
           institutionName,
           logoDataUrl,
           termLabel,
-          dateRangeNote,
-          advisorName,
-          homeroomNote,
           compact: isPortrait,
         })
         pageEl.appendChild(block)
