@@ -105,22 +105,25 @@ npm run smoke -- --live-db       # Live end-to-end smoke test against Firebase R
 
 ---
 
-## Verified Solver Benchmark (`H1–H12` + `S1–S3`)
+## Verified Solver Benchmark (`H1–H12` + `S1–S3`, Google OR-Tools CP-SAT `9.15`)
 
 All schedules are verified by the **independent JS validator** (`src/lib/validator.js`) before saving or exporting.
 
 | Dataset | Strategy | Wall Time | Hard Violations (`H1–H12`) | `S1` Group Gaps | `S2` Teacher Spread | `S3` Days >7 | Quality Score |
 | :--- | :--- | ---: | :---: | ---: | ---: | ---: | ---: |
-| `small` (31 sections) | `greedy` | 212 ms | FAIL (1) | 9 | 38 | 2 | 0 |
-| `small` (31 sections) | `agentic` | **190 ms** | **PASS (0)** | **0** | **32** | **0** | **87.6** |
-| `small_dirty` (auto-cleaned) | `agentic` | **206 ms** | **PASS (0)** | **0** | **34** | **0** | **86.8** |
-| `medium` (125 sections) | `greedy` | 142 ms | FAIL (9) | 45 | 127 | 3 | 0 |
-| `medium` (125 sections) | `agentic` | **299 ms** | **PASS (0)** | **0** | **95** | **0** | **90.9** |
-| `large` (376 sections, 1,495 students) | `greedy` | 161 ms | FAIL (23) | 149 | 315 | 12 | 0 |
-| `large` (376 sections, 1,495 students) | `agentic` | **626 ms** | **PASS (0)** | **6** | **223** | **1** | **91.5** |
+| `small` (31 sections) | `greedy` | 202 ms | FAIL (1) | 9 | 38 | 2 | 0 |
+| `small` (31 sections) | `cpsat` (Pure OR-Tools) | 1,154 ms | PASS (0) | 9 | 46 | 3 | 50.3 |
+| `small` (31 sections) | `agentic` (Agentic CP-SAT) | **2,246 ms** | **PASS (0)** | **0** | **32** | **0** | **87.6** |
+| `small_dirty` (auto-cleaned) | `agentic` (Agentic CP-SAT) | **2,212 ms** | **PASS (0)** | **0** | **32** | **0** | **87.6** |
+| `medium` (125 sections) | `greedy` | 102 ms | FAIL (9) | 45 | 127 | 3 | 0 |
+| `medium` (125 sections) | `cpsat` (Pure OR-Tools) | 1,072 ms | PASS (0) | 23 | 125 | 11 | 63.8 |
+| `medium` (125 sections) | `agentic` (Agentic CP-SAT) | **3,237 ms** | **PASS (0)** | **2** | **95** | **0** | **89.9** |
+| `large` (376 sections, 1,495 students) | `greedy` | 203 ms | FAIL (23) | 149 | 315 | 12 | 0 |
+| `large` (376 sections, 1,495 students) | `cpsat` (Pure OR-Tools) | 1,963 ms | PASS (0) | 91 | 346 | 21 | 66.1 |
+| `large` (376 sections, 1,495 students) | `agentic` (Agentic CP-SAT) | **4,073 ms** | **PASS (0)** | **8** | **241** | **2** | **90.2** |
 
-- **Determinism (`seed=1` × 2):** Identical output hash every run.
-- **Infeasible Fast-Fail:** Rejects mathematically impossible datasets in ~120 ms with actionable `why / where / howToFix` diagnostics.
+- **Determinism (`seed=1` × 2):** Identical output hash (`2df97c7580eb`) via `max_deterministic_time` + `num_search_workers=1`.
+- **Infeasible Fast-Fail:** Rejects mathematically impossible datasets in **103 ms** with actionable `why / where / howToFix` diagnostics.
 
 ---
 

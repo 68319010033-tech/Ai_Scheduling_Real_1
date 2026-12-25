@@ -1,16 +1,30 @@
 import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AppError } from './errors.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const SOLVER_SCRIPT_PATH = path.resolve(__dirname, '../../worker/solver.py');
+const LOCAL_VENV_PYTHON =
+  process.platform === 'win32'
+    ? path.resolve(__dirname, '../../.venv/Scripts/python.exe')
+    : path.resolve(__dirname, '../../.venv/bin/python');
 
 let cachedPythonBin = null;
 
 export function resolvePythonBin(preferred = '') {
   if (cachedPythonBin && !preferred) return cachedPythonBin;
-  const candidates = [preferred, process.platform === 'win32' ? 'py' : 'python3', 'python3', 'python'].filter(Boolean);
+  const hasExplicitPath = preferred && (preferred.includes('/') || preferred.includes('\\'));
+  const candidates = [
+    hasExplicitPath ? preferred : null,
+    fs.existsSync(LOCAL_VENV_PYTHON) ? LOCAL_VENV_PYTHON : null,
+    fs.existsSync('/opt/venv/bin/python') ? '/opt/venv/bin/python' : null,
+    !hasExplicitPath && preferred ? preferred : null,
+    process.platform === 'win32' ? 'py' : 'python3',
+    'python3',
+    'python',
+  ].filter(Boolean);
   for (const bin of candidates) {
     try {
       const probe = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 3000, windowsHide: true });

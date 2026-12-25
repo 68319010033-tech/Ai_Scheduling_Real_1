@@ -5,7 +5,7 @@ import { AppError, assertOwner } from './errors.js';
 import { validateSchedule } from './validator.js';
 import { runSolverWorker, withWorkerMutex } from './workerRunner.js';
 
-export const ALLOWED_STRATEGIES = ['agentic', 'csp', 'greedy'];
+export const ALLOWED_STRATEGIES = ['agentic', 'cpsat', 'csp', 'greedy'];
 export const MAX_SEED = 2147483647;
 export const MAX_QUEUED_JOBS = 50;
 

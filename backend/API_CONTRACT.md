@@ -124,7 +124,7 @@ Heavy Python solver runs execute behind a bounded FIFO queue (`MAX_CONCURRENT_JO
 | Method | Path | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/jobs/queue/status` | Live queue depth (`{ activeCount, queuedCount, maxConcurrentJobs }`) |
-| `POST` | `/api/jobs` | Enqueue solve job. Body: `{ datasetId, strategy?: "agentic"\|"csp"\|"greedy", seed?: 0..2147483647, timeLimitSec?: 0.5..60, scheduleName? }`. Optional header `Idempotency-Key` prevents duplicate jobs (`202` created / `200` replayed). |
+| `POST` | `/api/jobs` | Enqueue solve job. Body: `{ datasetId, strategy?: "agentic"\|"cpsat"\|"csp"\|"greedy", seed?: 0..2147483647, timeLimitSec?: 0.5..60, scheduleName? }` (`agentic` = Hybrid Agentic Google OR-Tools CP-SAT). Optional header `Idempotency-Key` prevents duplicate jobs (`202` created / `200` replayed). |
 | `GET` | `/api/jobs` | List current user's job summaries (fast per-owner RTDB summary index, newest first) |
 | `GET` | `/api/jobs/:id` | Poll job status (`queued`, `running`, `completed`, `infeasible`, `failed`, `cancelled`), live in-memory `progress`, `scheduleId`, `validationSummary`, `agentTrace`, and `diagnostics` |
 | `GET` | `/api/jobs/:id/stream` | Server-Sent Events (`text/event-stream`) pushing live `state`, `progress`, and terminal `done` events without RTDB polling |

@@ -1,22 +1,32 @@
 #!/usr/bin/env python3
 """
-AI Timetable Scheduling Worker (H1-H12 Hard Constraints + S1-S3 Soft Optimization)
+Hybrid Agentic CP-SAT Timetable Scheduling Worker (Google OR-Tools CP-SAT + Bitmask Warm-Start)
 
-Protocol:
-  - stdin:  JSON { tables, options: { strategy: "agentic"|"csp"|"greedy", seed: int, timeLimitSec: float } }
-  - stderr: JSON progress lines { type: "progress", stage, pct, message }
-  - stdout: JSON { status, strategy, seed, solveTimeMs, entries, agentTrace, diagnostics }
+Enforces all 12 Hard Constraints (H1-H12) and optimizes Soft Quality KPIs (S1-S3):
+  - H1: Teacher conflict-free
+  - H2: Room conflict-free
+  - H3: Group conflict-free
+  - H4: Extra-enrolled student conflict-free
+  - H5: Room type matches required_room_type
+  - H6: Room capacity >= total_students
+  - H7: Teacher unavailability respected
+  - H8: Timeslot is_available == 1 (e.g. Wed P7-8 blocked)
+  - H9: Contiguous half-day blocks (no P4->P5 lunch crossing)
+  - H10: Multi-meeting sections on distinct days
+  - H11: Teacher max_periods_per_day & max_periods_per_week
+  - H12: 100% completeness matching block_pattern
+  - S1: Minimize group mid-day idle gaps (weight x10)
+  - S2: Minimize teacher daily load spread max-min (weight x2)
+  - S3: Minimize group days exceeding 7 periods/day (weight x25)
 
-Design for low-vCPU cloud hosts (Render 0.1 vCPU):
-  - Pure Python stdlib (zero external binary overhead, instant startup, < 40 MB RAM)
-  - Bitmask-accelerated conflict checking (O(1) bitwise AND for H1/H2/H3/H4/H7/H8!)
-  - Three genuinely distinct strategies:
-      * greedy:  Fast deterministic baseline (first-valid chronological placement, no repair/polish)
-      * csp:     MRV + LCV + conflict-directed ejection-chain repair (0-violation feasibility focus)
-      * agentic: Multi-stage Agentic pipeline:
-                   1) FeasibilityPrecheckAgent (fast fail with why/where/howToFix)
-                   2) ConstraintSatisfactionAgent (MRV + ejection-chain repair -> 0 violations)
-                   3) SoftQualityOptimizerAgent (Tabu/SA relocation + swap polish for S1/S2/S3)
+Strategies:
+  - greedy:  Simple deterministic chronological baseline (no repair, no CP-SAT, no soft polish)
+  - cpsat:   Pure Google OR-Tools CP-SAT feasibility solver (single-vCPU tuned, no soft objective)
+  - csp:     Fast Bitmask MRV + Ejection-Chain CSP feasibility solver (no soft polish)
+  - agentic: Multi-Stage Hybrid Agentic CP-SAT (default):
+               Stage 1: FeasibilityPrecheckAgent (<50ms mathematical infeasibility diagnostics)
+               Stage 2: WarmStartHintAgent (Bitmask MRV + Ejection-Chain + Focused SA -> 0-violation hint)
+               Stage 3: CPSATOptimizerAgent (Google OR-Tools CpModel + AddHint + exact S1/S2/S3 minimization)
 """
 
 import json
@@ -25,6 +35,27 @@ import random
 import sys
 import time
 from collections import defaultdict
+
+HAS_ORTOOLS = None
+ORTOOLS_VERSION = None
+cp_model = None
+
+
+def ensure_ortools():
+    global HAS_ORTOOLS, ORTOOLS_VERSION, cp_model
+    if HAS_ORTOOLS is not None:
+        return HAS_ORTOOLS
+    try:
+        import ortools
+        from ortools.sat.python import cp_model as _cp_model
+        cp_model = _cp_model
+        HAS_ORTOOLS = True
+        ORTOOLS_VERSION = getattr(ortools, "__version__", "unknown")
+    except ImportError:
+        HAS_ORTOOLS = False
+        ORTOOLS_VERSION = None
+        cp_model = None
+    return HAS_ORTOOLS
 
 
 def emit_progress(stage, pct, message):
@@ -48,7 +79,6 @@ def parse_blocks(raw):
 
 
 def build_problem(tables):
-    # Days & timeslots (bitmask per day: bits 0..7 for periods 1..8)
     day_order = {}
     avail_mask = defaultdict(int)
     for ts in tables.get("timeslots", []):
@@ -67,7 +97,6 @@ def build_problem(tables):
     day_avail = [avail_mask[d] for d in days]
     total_avail_slots = sum(m.bit_count() for m in day_avail)
 
-    # Teachers
     teachers = {}
     for t in tables.get("teachers", []):
         tid = str(t["teacher_id"]).strip()
@@ -85,7 +114,6 @@ def build_problem(tables):
         if tid in teachers and d in day_to_idx:
             teachers[tid]["unavail"][day_to_idx[d]] |= (1 << (p - 1))
 
-    # Rooms grouped by room_type
     rooms = {}
     rooms_by_type = defaultdict(list)
     for r in tables.get("rooms", []):
@@ -96,10 +124,8 @@ def build_problem(tables):
         rooms[rid] = rec
         rooms_by_type[rt].append(rec)
     for rt in rooms_by_type:
-        # Sort rooms by capacity ascending (best-fit preference saves larger rooms for larger sections!)
         rooms_by_type[rt].sort(key=lambda x: (x["capacity"], x["id"]))
 
-    # Students & extra enrollments (H4)
     student_group = {}
     for st in tables.get("students", []):
         student_group[str(st["student_id"]).strip()] = str(st["group_id"]).strip()
@@ -114,10 +140,8 @@ def build_problem(tables):
         if hg:
             extra_by_home_group[hg].add(stid)
 
-    # Groups
     groups = [str(g["group_id"]).strip() for g in tables.get("groups", [])]
 
-    # Sections & Meetings (split by block_pattern)
     sections = []
     meetings = []
     for s in tables.get("sections", []):
@@ -129,7 +153,6 @@ def build_problem(tables):
         req_rt = str(s["required_room_type"]).strip()
         blocks = parse_blocks(s.get("block_pattern"))
 
-        # Affected extra-enrolled students for H4
         affected_students = set(extra_by_section.get(sec_id, set()))
         for g in gids:
             affected_students.update(extra_by_home_group.get(g, set()))
@@ -154,21 +177,16 @@ def build_problem(tables):
         sections.append(sec_obj)
 
         for m_idx, length in enumerate(blocks, start=1):
-            # Precompute all valid (day_idx, start_period, bitmask) placements respecting H7, H8, H9
             valid_slots = []
             t_info = teachers.get(tid)
             for d_idx in range(num_days):
-                # Half-day windows: morning (periods 1..4) and afternoon (periods 5..8) — strictly enforces H9!
                 for half_start, half_end in ((1, 4), (5, 8)):
                     for sp in range(half_start, half_end - length + 2):
                         mask = ((1 << length) - 1) << (sp - 1)
-                        # H8: all bits must be available
                         if (mask & day_avail[d_idx]) != mask:
                             continue
-                        # H7: teacher must not be unavailable
                         if t_info and (mask & t_info["unavail"][d_idx]) != 0:
                             continue
-                        # H11 single-meeting bound
                         if t_info and length > t_info["max_day"]:
                             continue
                         valid_slots.append((d_idx, sp, mask))
@@ -183,13 +201,13 @@ def build_problem(tables):
                 "teacher_id": tid,
                 "groups": gids,
                 "students": sorted(affected_students),
+                "total_students": tot_stu,
                 "req_rt": req_rt,
                 "eligible_rooms": eligible_rooms,
                 "valid_slots": valid_slots,
                 "sibling_indices": [],
             })
 
-    # Link sibling meetings of the same section (for H10 different-days check)
     for sec in sections:
         m_idxs = sec["meeting_indices"]
         for i in m_idxs:
@@ -210,10 +228,7 @@ def build_problem(tables):
 
 
 def feasibility_precheck(prob):
-    """Fast mathematical infeasibility detection (< 20ms) with actionable diagnostics."""
     diagnostics = []
-
-    # 1. Eligible rooms (H5/H6) & valid time slots (H7/H8/H9)
     for m in prob["meetings"]:
         if not m["eligible_rooms"]:
             diagnostics.append({
@@ -225,12 +240,11 @@ def feasibility_precheck(prob):
         if not m["valid_slots"]:
             diagnostics.append({
                 "rule": "H7/H8/H9",
-                "why": f"Section {m['section_id']} meeting {m['meeting_no']} (length {m['length']}) has 0 valid timeslots after lunch/availability/teacher unavailability rules.",
+                "why": f"Section {m['section_id']} meeting {m['meeting_no']} (length {m['length']}) has 0 valid timeslots.",
                 "where": f"sections.{m['section_id']} (teacher {m['teacher_id']})",
-                "howToFix": "Relax teacher_unavailability or split block_pattern into smaller blocks (<=4 periods).",
+                "howToFix": "Relax teacher_unavailability or split block_pattern into <=4 period blocks.",
             })
 
-    # 2. Multi-meeting sections must have enough distinct days (H10)
     for sec in prob["sections"]:
         if len(sec["meeting_indices"]) > 1:
             distinct_days = set()
@@ -240,12 +254,11 @@ def feasibility_precheck(prob):
             if len(distinct_days) < len(sec["meeting_indices"]):
                 diagnostics.append({
                     "rule": "H10",
-                    "why": f"Section {sec['id']} needs {len(sec['meeting_indices'])} distinct days, but only {len(distinct_days)} day(s) have valid slots.",
+                    "why": f"Section {sec['id']} needs {len(sec['meeting_indices'])} distinct days, but only {len(distinct_days)} available.",
                     "where": f"sections.{sec['id']}",
                     "howToFix": f"Free up more days in teacher_unavailability for {sec['teacher_id']}.",
                 })
 
-    # 3. Teacher weekly & daily-sum capacity (H11)
     t_load = defaultdict(int)
     for sec in prob["sections"]:
         t_load[sec["teacher_id"]] += sec["ppw"]
@@ -262,7 +275,7 @@ def feasibility_precheck(prob):
         if load > t["max_week"]:
             diagnostics.append({
                 "rule": "H11",
-                "why": f"Teacher {tid} is assigned {load} periods/week > max_periods_per_week ({t['max_week']}).",
+                "why": f"Teacher {tid} assigned {load} periods/week > max_periods_per_week ({t['max_week']}).",
                 "where": f"teachers.{tid}",
                 "howToFix": f"Increase max_periods_per_week for {tid} to at least {load} or reassign a section.",
             })
@@ -273,12 +286,11 @@ def feasibility_precheck(prob):
         if load > cap_sum:
             diagnostics.append({
                 "rule": "H7/H11",
-                "why": f"Teacher {tid} needs {load} periods/week but only has {cap_sum} available daily-capped slots.",
+                "why": f"Teacher {tid} needs {load} periods/week but only has {cap_sum} daily-capped free slots.",
                 "where": f"teachers.{tid}",
                 "howToFix": f"Reduce teacher_unavailability or increase max_periods_per_day for {tid}.",
             })
 
-    # 4. Group total periods vs available timeslots (H3/H8)
     g_load = defaultdict(int)
     for sec in prob["sections"]:
         for g in sec["groups"]:
@@ -292,7 +304,6 @@ def feasibility_precheck(prob):
                 "howToFix": "Reduce assigned sections for this group or open more timeslots.",
             })
 
-    # 5. Room-type total demand vs supply (H2/H5)
     rt_dem = defaultdict(int)
     for sec in prob["sections"]:
         rt_dem[sec["req_rt"]] += sec["ppw"]
@@ -310,66 +321,45 @@ def feasibility_precheck(prob):
 
 
 class ScheduleState:
-    """Fast O(1) bitmask schedule state supporting place, remove, conflict lookup, and incremental S1-S3 scoring."""
-
     def __init__(self, prob):
         self.prob = prob
         self.num_days = prob["num_days"]
-        self.assignment = [None] * len(prob["meetings"])  # idx -> (d_idx, sp, mask, room_id)
+        self.assignment = [None] * len(prob["meetings"])
 
-        # Bitmask occupancy: entity_id -> [mask_day_0, ..., mask_day_D-1]
         self.t_occ = {tid: [0] * self.num_days for tid in prob["teachers"]}
         self.r_occ = {rid: [0] * self.num_days for rid in prob["rooms"]}
         self.g_occ = {gid: [0] * self.num_days for gid in prob["groups"]}
         self.s_occ = defaultdict(lambda: [0] * self.num_days)
 
-        # Fast reverse lookup for conflict-directed ejection: (entity_type, eid, d_idx) -> list of meeting_idx
         self.t_day_meetings = defaultdict(list)
         self.r_day_meetings = defaultdict(list)
         self.g_day_meetings = defaultdict(list)
         self.s_day_meetings = defaultdict(list)
 
     def can_place_slot(self, m, d_idx, mask):
-        """Check H1, H3, H4, H10, H11 (everything except room H2)."""
         tid = m["teacher_id"]
-        # H1: teacher clash
         t_mask = self.t_occ[tid][d_idx]
         if t_mask & mask:
             return False
-        # H11: teacher max_periods_per_day
         if t_mask.bit_count() + m["length"] > self.prob["teachers"][tid]["max_day"]:
             return False
-        # H10: sibling meetings must be on distinct days
         for sib in m["sibling_indices"]:
             a = self.assignment[sib]
             if a is not None and a[0] == d_idx:
                 return False
-        # H3: group clash
         for g in m["groups"]:
             if self.g_occ[g][d_idx] & mask:
                 return False
-        # H4: extra-enrolled student clash
         for st in m["students"]:
             if self.s_occ[st][d_idx] & mask:
                 return False
         return True
 
-    def find_free_room(self, m, d_idx, mask, rng=None, prefer_best_fit=True):
-        rooms = m["eligible_rooms"]
-        if prefer_best_fit:
-            for rid in rooms:
-                if (self.r_occ[rid][d_idx] & mask) == 0:
-                    return rid
-            return None
-        free = [rid for rid in rooms if (self.r_occ[rid][d_idx] & mask) == 0]
-        if not free:
-            return None
-        return rng.choice(free) if rng else free[0]
-
-    def can_place(self, m, d_idx, mask, rid):
-        if (self.r_occ[rid][d_idx] & mask) != 0:
-            return False
-        return self.can_place_slot(m, d_idx, mask)
+    def find_free_room(self, m, d_idx, mask, prefer_best_fit=True):
+        for rid in m["eligible_rooms"]:
+            if (self.r_occ[rid][d_idx] & mask) == 0:
+                return rid
+        return None
 
     def place(self, idx, d_idx, sp, mask, rid):
         m = self.prob["meetings"][idx]
@@ -407,19 +397,15 @@ class ScheduleState:
         return a
 
     def conflicting_meetings(self, m, d_idx, mask, rid):
-        """Return set of currently placed meeting indices that conflict with placing m at (d_idx, mask, rid)."""
         conflicts = set()
         tid = m["teacher_id"]
-        # Teacher overlap (H1)
         if self.t_occ[tid][d_idx] & mask:
             for other in self.t_day_meetings[(tid, d_idx)]:
                 if self.assignment[other][2] & mask:
                     conflicts.add(other)
-        # Teacher daily cap (H11)
         cur_t_load = self.t_occ[tid][d_idx].bit_count()
         max_day = self.prob["teachers"][tid]["max_day"]
         if cur_t_load + m["length"] > max_day:
-            # Need to evict enough teacher meetings on this day
             rem = cur_t_load + m["length"] - max_day
             for other in self.t_day_meetings[(tid, d_idx)]:
                 if other in conflicts:
@@ -431,23 +417,19 @@ class ScheduleState:
                         rem -= self.prob["meetings"][other]["length"]
                         if rem <= 0:
                             break
-        # Sibling on same day (H10)
         for sib in m["sibling_indices"]:
             a = self.assignment[sib]
             if a is not None and a[0] == d_idx:
                 conflicts.add(sib)
-        # Room overlap (H2)
         if self.r_occ[rid][d_idx] & mask:
             for other in self.r_day_meetings[(rid, d_idx)]:
                 if self.assignment[other][2] & mask:
                     conflicts.add(other)
-        # Group overlap (H3)
         for g in m["groups"]:
             if self.g_occ[g][d_idx] & mask:
                 for other in self.g_day_meetings[(g, d_idx)]:
                     if self.assignment[other][2] & mask:
                         conflicts.add(other)
-        # Student overlap (H4)
         for st in m["students"]:
             if self.s_occ[st][d_idx] & mask:
                 for other in self.s_day_meetings[(st, d_idx)]:
@@ -488,12 +470,10 @@ class ScheduleState:
             cost += self.teacher_cost(tid)
         return cost
 
-    def local_cost_for_meeting(self, m, extra_days=None):
-        """Compute exact soft cost contribution of the entities touched by meeting m."""
-        days_to_check = range(self.num_days) if extra_days is None else extra_days
+    def local_cost_for_meeting(self, m):
         cost = self.teacher_cost(m["teacher_id"])
         for g in m["groups"]:
-            for d_idx in days_to_check:
+            for d_idx in range(self.num_days):
                 cost += self.group_day_cost(g, d_idx)
         return cost
 
@@ -517,25 +497,98 @@ class ScheduleState:
         return out
 
 
+def assign_rooms_exact_from_slots(prob, slot_choice):
+    """
+    Given slot_choice[m_idx] = (d_idx, sp, mask) satisfying Hall's room-capacity cuts,
+    assign exact room_id for every meeting (each meeting keeps 1 room across all its periods).
+    First tries greedy largest-student-first best-fit; if any cross-period interval conflict occurs,
+    solves tiny per-(day, half-day, room_type) interval coloring via CP-SAT / backtracking.
+    """
+    meetings = prob["meetings"]
+    state = ScheduleState(prob)
+
+    # Group meetings by (req_rt, d_idx, half_idx) — each half-day has <=4 periods!
+    buckets = defaultdict(list)
+    for idx, (d_idx, sp, mask) in enumerate(slot_choice):
+        half = 0 if sp <= 4 else 1
+        buckets[(meetings[idx]["req_rt"], d_idx, half)].append((idx, sp, mask))
+
+    for (rt, d_idx, _half), items in buckets.items():
+        # Order: longest blocks & largest student counts first -> tightest rooms first
+        items_sorted = sorted(
+            items,
+            key=lambda it: (-meetings[it[0]]["total_students"], -meetings[it[0]]["length"], it[1], it[0]),
+        )
+        room_list = prob["rooms_by_type"][rt]  # sorted by capacity asc
+
+        # Fast greedy best-fit
+        assigned = {}
+        r_mask = {rm["id"]: 0 for rm in room_list}
+        all_ok = True
+        for idx, sp, mask in items_sorted:
+            need = meetings[idx]["total_students"]
+            picked = None
+            for rm in room_list:
+                if rm["capacity"] >= need and (r_mask[rm["id"]] & mask) == 0:
+                    picked = rm["id"]
+                    break
+            if picked is None:
+                all_ok = False
+                break
+            r_mask[picked] |= mask
+            assigned[idx] = picked
+
+        if not all_ok:
+            # Exact mini-CP-SAT room assignment for this half-day bucket (<5ms)
+            if not ensure_ortools():
+                return None
+            rm_model = cp_model.CpModel()
+            y = {}
+            for idx, sp, mask in items_sorted:
+                need = meetings[idx]["total_students"]
+                elig = [rm["id"] for rm in room_list if rm["capacity"] >= need]
+                vars_i = []
+                for rid in elig:
+                    v = rm_model.NewBoolVar(f"y_{idx}_{rid}")
+                    y[(idx, rid)] = v
+                    vars_i.append(v)
+                rm_model.AddExactlyOne(vars_i)
+            for rid in [rm["id"] for rm in room_list]:
+                for p in range(8):
+                    bit = 1 << p
+                    cov = [y[(idx, rid)] for idx, _, mask in items_sorted if (mask & bit) and (idx, rid) in y]
+                    if len(cov) > 1:
+                        rm_model.Add(sum(cov) <= 1)
+            rm_solver = cp_model.CpSolver()
+            rm_solver.parameters.num_search_workers = 1
+            rm_solver.parameters.max_time_in_seconds = 1.0
+            st = rm_solver.Solve(rm_model)
+            if st not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                return None
+            assigned = {}
+            for (idx, rid), v in y.items():
+                if rm_solver.Value(v) == 1:
+                    assigned[idx] = rid
+
+        for idx, sp, mask in items_sorted:
+            state.place(idx, d_idx, sp, mask, assigned[idx])
+
+    return state
+
+
 def solve_greedy(prob, rng):
-    """Strategy 1: Simple deterministic chronological greedy baseline (no repair, no soft polish)."""
     state = ScheduleState(prob)
     order = list(range(len(prob["meetings"])))
-    # Simple baseline ordering: sort by section_id + slight seed tiebreak
     order.sort(key=lambda i: (prob["meetings"][i]["section_id"], prob["meetings"][i]["meeting_no"]))
-    if rng is not None:
-        # Rotate slightly by seed so different seeds explore different greedy choices
-        shift = rng.randrange(max(1, len(order)))
-        order = order[shift:] + order[:shift]
+    shift = rng.randrange(max(1, len(order)))
+    order = order[shift:] + order[:shift]
 
     unplaced = []
     for idx in order:
         m = prob["meetings"][idx]
         placed = False
         slots = list(m["valid_slots"])
-        if rng is not None:
-            # Keep deterministic day-order bias with mild seeded slot tie-break
-            rng.shuffle(slots)
+        rng.shuffle(slots)
         for d_idx, sp, mask in slots:
             if not state.can_place_slot(m, d_idx, mask):
                 continue
@@ -546,20 +599,13 @@ def solve_greedy(prob, rng):
                 break
         if not placed:
             unplaced.append(idx)
-
     return state, unplaced
 
 
 def solve_csp_feasible(prob, rng, deadline, prefer_compact=True):
-    """
-    Strategy 2 (and Stage 2 of Agentic):
-    MRV + Tight-Resource Ordering + Conflict-Directed Ejection-Chain Repair.
-    Finds 0-violation feasible solution rapidly even at >70% room utilization.
-    """
     meetings = prob["meetings"]
     n = len(meetings)
 
-    # Precompute static difficulty score for ordering (hardest meetings first!)
     rt_scarcity = {}
     rt_dem = defaultdict(int)
     for m in meetings:
@@ -571,32 +617,29 @@ def solve_csp_feasible(prob, rng, deadline, prefer_compact=True):
     def base_priority(idx):
         m = meetings[idx]
         return (
-            len(m["valid_slots"]) * max(1, len(m["eligible_rooms"])),  # fewest valid placements first
-            -m["length"],                                             # 4-period blocks before 2-period blocks
-            -len(m["groups"]),                                        # merged 2-group hall sections first
-            -len(m["students"]),                                      # extra-enrollment constrained sections first
-            -rt_scarcity.get(m["req_rt"], 0.0),                       # tightest room types first
-            rng.random(),                                             # seed diversity
+            len(m["valid_slots"]) * max(1, len(m["eligible_rooms"])),
+            -m["length"],
+            -len(m["groups"]),
+            -len(m["students"]),
+            -rt_scarcity.get(m["req_rt"], 0.0),
+            rng.random(),
         )
 
     best_state = None
     best_unplaced = n + 1
-
     attempt = 0
+
     while attempt == 0 or time.monotonic() < deadline:
         attempt += 1
         state = ScheduleState(prob)
         order = list(range(n))
         order.sort(key=base_priority)
-
         unplaced = []
 
-        # Phase A: Greedy MRV + soft-aware placement
         for idx in order:
             m = meetings[idx]
             best_choice = None
             best_score = None
-
             slots = list(m["valid_slots"])
             rng.shuffle(slots)
 
@@ -606,21 +649,16 @@ def solve_csp_feasible(prob, rng, deadline, prefer_compact=True):
                 rid = state.find_free_room(m, d_idx, mask, prefer_best_fit=True)
                 if rid is None:
                     continue
-
                 if prefer_compact:
-                    # Lightweight incremental soft heuristic during construction
                     before_g = sum(state.group_day_cost(g, d_idx) for g in m["groups"])
                     t_load_d = state.t_occ[m["teacher_id"]][d_idx].bit_count()
-                    # Temporarily inspect new masks without full place/remove overhead
                     after_g = 0
                     for g in m["groups"]:
                         nm = state.g_occ[g][d_idx] | mask
                         after_g += state._mask_gaps(nm) * 10 + (25 if nm.bit_count() > 7 else 0)
-                    # Mild reward for keeping morning/afternoon contiguous & balancing teacher days
                     score = (after_g - before_g) + (t_load_d * 2) + rng.random() * 0.5
                 else:
                     score = rng.random()
-
                 if best_score is None or score < best_score:
                     best_score = score
                     best_choice = (d_idx, sp, mask, rid)
@@ -633,12 +671,10 @@ def solve_csp_feasible(prob, rng, deadline, prefer_compact=True):
         if not unplaced:
             return state, []
 
-        # Phase B: Conflict-Directed Ejection-Chain / Ruin-and-Recreate Repair
         queue = list(unplaced)
         tabu_until = {}
         step_num = 0
         max_repair_steps = max(400, n * 6)
-
         while queue and step_num < max_repair_steps and time.monotonic() < deadline:
             step_num += 1
             idx = queue.pop(0)
@@ -646,7 +682,6 @@ def solve_csp_feasible(prob, rng, deadline, prefer_compact=True):
                 continue
             m = meetings[idx]
 
-            # Try direct placement first (maybe earlier ejections freed a spot)
             direct = None
             slots = list(m["valid_slots"])
             rng.shuffle(slots)
@@ -660,13 +695,11 @@ def solve_csp_feasible(prob, rng, deadline, prefer_compact=True):
                 state.place(idx, *direct)
                 continue
 
-            # Find minimum-conflict (d_idx, sp, mask, rid) to eject blockers
             best_evict = None
             best_evict_key = None
             sample_slots = slots if len(slots) <= 24 else rng.sample(slots, 24)
             for d_idx, sp, mask in sample_slots:
-                sample_rooms = m["eligible_rooms"][:4]
-                for rid in sample_rooms:
+                for rid in m["eligible_rooms"][:4]:
                     conflicts = state.conflicting_meetings(m, d_idx, mask, rid)
                     if not conflicts:
                         best_evict = (d_idx, sp, mask, rid, conflicts)
@@ -702,204 +735,23 @@ def solve_csp_feasible(prob, rng, deadline, prefer_compact=True):
     return best_state, [i for i in range(n) if best_state.assignment[i] is None]
 
 
-def optimize_soft_quality(state, rng, deadline):
-    """
-    Stage 3 of Agentic Solver:
-    Strictly preserves 0 hard violations while minimizing S1 (group gaps),
-    S2 (teacher daily imbalance), and S3 (group days > 7 periods) via
-    targeted relocation + 2-meeting swap + simulated annealing escape moves.
-    """
+def polish_warm_start(state, rng, deadline):
+    """Fast deterministic pre-polish so CP-SAT receives an ultra-strong AddHint warm-start."""
     prob = state.prob
     meetings = prob["meetings"]
     n = len(meetings)
     if n == 0:
-        return {"initialSoftCost": 0, "finalSoftCost": 0, "movesAccepted": 0, "iterations": 0}
+        return
 
-    initial_cost = state.total_soft_cost()
-    current_cost = initial_cost
-    best_cost = initial_cost
-    best_assignment = list(state.assignment)
-
-    moves_accepted = 0
-    iterations = 0
-    start_time = time.monotonic()
-    budget = max(0.05, deadline - start_time)
-
-    # Phase 1: Deterministic steepest-descent passes targeting meetings contributing to S1/S2/S3
-    for _pass in range(4):
-        if time.monotonic() >= deadline or current_cost == 0:
+    # 3 fast steepest-descent passes (takes ~30-90ms even on large!)
+    for _ in range(3):
+        if time.monotonic() >= deadline:
             break
-        improved_any = False
-        indices = list(range(n))
-        rng.shuffle(indices)
-
-        for idx in indices:
+        improved = False
+        order = list(range(n))
+        rng.shuffle(order)
+        for idx in order:
             if time.monotonic() >= deadline:
-                break
-            m = meetings[idx]
-            cur = state.assignment[idx]
-            if cur is None:
-                continue
-
-            # Skip meetings whose group & teacher already have 0 local penalty
-            if state.local_cost_for_meeting(m) == 0:
-                continue
-
-            old_local = state.local_cost_for_meeting(m)
-            state.remove(idx)
-            best_move = cur
-            best_delta = 0
-
-            for d_idx, sp, mask in m["valid_slots"]:
-                if d_idx == cur[0] and sp == cur[1]:
-                    continue
-                if not state.can_place_slot(m, d_idx, mask):
-                    continue
-                rid = state.find_free_room(m, d_idx, mask, prefer_best_fit=True)
-                if rid is None:
-                    continue
-                state.place(idx, d_idx, sp, mask, rid)
-                new_local = state.local_cost_for_meeting(m)
-                delta = new_local - old_local
-                state.remove(idx)
-                if delta < best_delta:
-                    best_delta = delta
-                    best_move = (d_idx, sp, mask, rid)
-
-            state.place(idx, *best_move)
-            if best_delta < 0:
-                current_cost += best_delta
-                moves_accepted += 1
-                improved_any = True
-                if current_cost < best_cost:
-                    best_cost = current_cost
-                    best_assignment = list(state.assignment)
-            iterations += 1
-
-        if not improved_any:
-            break
-
-    # Phase 2: Focused Deterministic Simulated Annealing (relocations + same-length 2-meeting swaps)
-    # Biases 80% of moves toward meetings currently contributing to S1/S2/S3 soft cost,
-    # dramatically improving convergence speed while staying 100% deterministic by seed.
-    max_sa_iters = min(45000, max(8000, n * 100))
-    temp_start = 8.0
-    temp_end = 0.15
-    sa_iter = 0
-    hot_list = [i for i in range(n) if state.assignment[i] is not None and state.local_cost_for_meeting(meetings[i]) > 0]
-
-    while sa_iter < max_sa_iters and best_cost > 0:
-        if (sa_iter & 255) == 0:
-            if time.monotonic() >= deadline:
-                break
-            hot_list = [i for i in range(n) if state.assignment[i] is not None and state.local_cost_for_meeting(meetings[i]) > 0]
-        progress = sa_iter / max_sa_iters
-        temp = temp_start * ((temp_end / temp_start) ** progress)
-        sa_iter += 1
-        iterations += 1
-
-        # Pick from meetings currently incurring soft cost 80% of the time
-        if hot_list and rng.random() < 0.80:
-            idx = rng.choice(hot_list)
-        else:
-            idx = rng.randrange(n)
-        m = meetings[idx]
-        cur = state.assignment[idx]
-        if cur is None:
-            continue
-
-        if rng.random() < 0.72:
-            # 1-meeting relocation
-            if not m["valid_slots"]:
-                continue
-            d_idx, sp, mask = rng.choice(m["valid_slots"])
-            if d_idx == cur[0] and sp == cur[1]:
-                continue
-            old_local = state.local_cost_for_meeting(m)
-            state.remove(idx)
-            if state.can_place_slot(m, d_idx, mask):
-                rid = state.find_free_room(m, d_idx, mask, prefer_best_fit=True)
-                if rid is not None:
-                    state.place(idx, d_idx, sp, mask, rid)
-                    new_local = state.local_cost_for_meeting(m)
-                    delta = new_local - old_local
-                    if delta <= 0 or rng.random() < math.exp(-delta / max(0.05, temp)):
-                        current_cost += delta
-                        moves_accepted += 1
-                        if current_cost < best_cost:
-                            best_cost = current_cost
-                            best_assignment = list(state.assignment)
-                        continue
-                    state.remove(idx)
-            state.place(idx, *cur)
-        else:
-            # 2-meeting swap (same length) to escape local minima
-            idx2 = rng.choice(hot_list) if (hot_list and rng.random() < 0.5) else rng.randrange(n)
-            if idx2 == idx:
-                continue
-            m2 = meetings[idx2]
-            if m2["length"] != m["length"]:
-                continue
-            cur2 = state.assignment[idx2]
-            if cur2 is None or (cur[0] == cur2[0] and cur[1] == cur2[1]):
-                continue
-            slot1 = (cur[0], cur[1], cur[2])
-            slot2 = (cur2[0], cur2[1], cur2[2])
-            if slot2 not in m["valid_slots"] or slot1 not in m2["valid_slots"]:
-                continue
-
-            entities_g = sorted(set(m["groups"]) | set(m2["groups"]))
-            entities_t = sorted({m["teacher_id"], m2["teacher_id"]})
-            old_sub = sum(state.teacher_cost(t) for t in entities_t) + sum(
-                state.group_day_cost(g, d) for g in entities_g for d in range(state.num_days)
-            )
-            state.remove(idx)
-            state.remove(idx2)
-
-            ok = False
-            if state.can_place_slot(m, slot2[0], slot2[2]):
-                rid1 = state.find_free_room(m, slot2[0], slot2[2], prefer_best_fit=True)
-                if rid1 is not None:
-                    state.place(idx, slot2[0], slot2[1], slot2[2], rid1)
-                    if state.can_place_slot(m2, slot1[0], slot1[2]):
-                        rid2 = state.find_free_room(m2, slot1[0], slot1[2], prefer_best_fit=True)
-                        if rid2 is not None:
-                            state.place(idx2, slot1[0], slot1[1], slot1[2], rid2)
-                            new_sub = sum(state.teacher_cost(t) for t in entities_t) + sum(
-                                state.group_day_cost(g, d) for g in entities_g for d in range(state.num_days)
-                            )
-                            delta = new_sub - old_sub
-                            if delta <= 0 or rng.random() < math.exp(-delta / max(0.05, temp)):
-                                current_cost += delta
-                                moves_accepted += 1
-                                ok = True
-                                if current_cost < best_cost:
-                                    best_cost = current_cost
-                                    best_assignment = list(state.assignment)
-                            else:
-                                state.remove(idx2)
-                                state.remove(idx)
-                        else:
-                            state.remove(idx)
-                    else:
-                        state.remove(idx)
-
-            if not ok:
-                state.place(idx, *cur)
-                state.place(idx2, *cur2)
-
-    # Restore best-seen 0-violation assignment and run 1 final steepest-descent sweep
-    if best_cost < current_cost:
-        for i in range(n):
-            state.remove(i)
-        for i, a in enumerate(best_assignment):
-            if a is not None:
-                state.place(i, *a)
-        current_cost = best_cost
-
-    if best_cost > 0 and time.monotonic() < deadline:
-        for idx in range(n):
-            if time.monotonic() >= deadline or best_cost == 0:
                 break
             m = meetings[idx]
             cur = state.assignment[idx]
@@ -925,15 +777,232 @@ def optimize_soft_quality(state, rng, deadline):
                     best_move = (d_idx, sp, mask, rid)
             state.place(idx, *best_move)
             if best_delta < 0:
-                best_cost += best_delta
-                moves_accepted += 1
+                improved = True
+        if not improved:
+            break
 
-    return {
-        "initialSoftCost": initial_cost,
-        "finalSoftCost": best_cost,
-        "movesAccepted": moves_accepted,
-        "iterations": iterations,
+
+def solve_with_ortools_cpsat(prob, seed, time_limit_sec, warm_state=None, optimize_soft=True, det_time_limit=None):
+    """
+    Real Google OR-Tools CP-SAT Model (H1-H12 + exact S1/S2/S3 objective + AddHint warm-start).
+    Single-vCPU tuned (num_search_workers=1) + max_deterministic_time for 100% deterministic runs.
+    """
+    if not ensure_ortools():
+        return None, {"error": "ortools not installed"}
+
+    t0 = time.monotonic()
+    model = cp_model.CpModel()
+    meetings = prob["meetings"]
+    num_days = prob["num_days"]
+    n = len(meetings)
+
+    # 1. Decision variables: x[(m_idx, k)] = 1 iff meeting m uses valid_slots[k]
+    x = {}
+    slot_lookup = {}  # (m_idx, d_idx, sp) -> k
+    for idx, m in enumerate(meetings):
+        m_vars = []
+        for k, (d_idx, sp, mask) in enumerate(m["valid_slots"]):
+            v = model.NewBoolVar(f"x_{idx}_{k}")
+            x[(idx, k)] = v
+            slot_lookup[(idx, d_idx, sp)] = k
+            m_vars.append(v)
+        # H12 + H7/H8/H9 (all valid_slots already respect H7/H8/H9)
+        model.AddExactlyOne(m_vars)
+
+    # 2. Index variables by resource/day/period for O(1) constraint assembly
+    teacher_dp = defaultdict(list)       # (tid, d_idx, p) -> [x]
+    teacher_day_terms = defaultdict(list)  # (tid, d_idx) -> [(length, x)]
+    group_dp = defaultdict(list)         # (gid, d_idx, p) -> [x]
+    student_dp = defaultdict(list)       # (stid, d_idx, p) -> [x]
+    room_rt_dp = defaultdict(list)       # (rt, d_idx, p) -> [(total_students, x)]
+    sec_day_vars = defaultdict(list)     # (sec_id, d_idx) -> [x]
+
+    for idx, m in enumerate(meetings):
+        tid = m["teacher_id"]
+        length = m["length"]
+        rt = m["req_rt"]
+        stu_cnt = m["total_students"]
+        sec_id = m["section_id"]
+        for k, (d_idx, sp, mask) in enumerate(m["valid_slots"]):
+            v = x[(idx, k)]
+            teacher_day_terms[(tid, d_idx)].append((length, v))
+            if m["sibling_indices"]:
+                sec_day_vars[(sec_id, d_idx)].append(v)
+            for p in range(sp, sp + length):
+                teacher_dp[(tid, d_idx, p)].append(v)
+                for g in m["groups"]:
+                    group_dp[(g, d_idx, p)].append(v)
+                for st in m["students"]:
+                    student_dp[(st, d_idx, p)].append(v)
+                room_rt_dp[(rt, d_idx, p)].append((stu_cnt, v))
+
+    # H1: Teacher no double-booking
+    for vars_list in teacher_dp.values():
+        if len(vars_list) > 1:
+            model.Add(sum(vars_list) <= 1)
+
+    # H3: Group no double-booking
+    for vars_list in group_dp.values():
+        if len(vars_list) > 1:
+            model.Add(sum(vars_list) <= 1)
+
+    # H4: Extra-enrolled student no double-booking
+    for vars_list in student_dp.values():
+        if len(vars_list) > 1:
+            model.Add(sum(vars_list) <= 1)
+
+    # H10: Multi-meeting sections must be on distinct days
+    for vars_list in sec_day_vars.values():
+        if len(vars_list) > 1:
+            model.Add(sum(vars_list) <= 1)
+
+    # H11: Teacher max_periods_per_day (max_week already checked in precheck since total assigned is fixed)
+    teacher_day_load = {}
+    for tid, t_info in prob["teachers"].items():
+        max_day = t_info["max_day"]
+        for d_idx in range(num_days):
+            terms = teacher_day_terms.get((tid, d_idx), [])
+            if not terms:
+                teacher_day_load[(tid, d_idx)] = 0
+                continue
+            load_expr = sum(w * v for w, v in terms)
+            model.Add(load_expr <= max_day)
+            if optimize_soft:
+                lv = model.NewIntVar(0, max_day, f"tl_{tid}_{d_idx}")
+                model.Add(lv == load_expr)
+                teacher_day_load[(tid, d_idx)] = lv
+
+    # H2 + H5 + H6: Exact Hall-condition room capacity cuts per (room_type, day, period)
+    for (rt, d_idx, p), items in room_rt_dp.items():
+        rt_rooms = prob["rooms_by_type"].get(rt, [])
+        total_rooms = len(rt_rooms)
+        if len(items) > total_rooms:
+            model.Add(sum(v for _, v in items) <= total_rooms)
+        # Capacity-tier cuts: for every distinct section demand threshold > smallest room
+        min_cap = rt_rooms[0]["capacity"] if rt_rooms else 0
+        thresholds = sorted({stu for stu, _ in items if stu > min_cap})
+        for thr in thresholds:
+            avail_big = sum(1 for rm in rt_rooms if rm["capacity"] >= thr)
+            heavy = [v for stu, v in items if stu >= thr]
+            if len(heavy) > avail_big:
+                model.Add(sum(heavy) <= avail_big)
+
+    # 3. Exact Soft Quality Objective (S1 gaps x10 + S2 teacher spread x2 + S3 over7 x25)
+    obj_terms = []
+    if optimize_soft:
+        # S1 & S3 per (group, day)
+        for g in prob["groups"]:
+            for d_idx in range(num_days):
+                occ = {}
+                for p in range(1, 9):
+                    vs = group_dp.get((g, d_idx, p), [])
+                    if not vs:
+                        occ[p] = 0
+                    elif len(vs) == 1:
+                        occ[p] = vs[0]
+                    else:
+                        bv = model.NewBoolVar(f"go_{g}_{d_idx}_{p}")
+                        model.Add(bv == sum(vs))
+                        occ[p] = bv
+
+                # Check if group can have any class on this day (avoid IntVar == 0 trap: check isinstance!)
+                active_occ = [occ[p] for p in range(1, 9) if not isinstance(occ[p], int)]
+                if not active_occ:
+                    continue
+
+                day_count = model.NewIntVar(0, 8, f"gc_{g}_{d_idx}")
+                model.Add(day_count == sum(active_occ))
+
+                # S3: over7 indicator (1 iff day_count >= 8)
+                over7 = model.NewBoolVar(f"o7_{g}_{d_idx}")
+                model.Add(over7 >= day_count - 7)
+                obj_terms.append(25 * over7)
+
+                # S1: exact mid-day idle gaps = (last_p - first_p + 1) - day_count when active
+                active_day = model.NewBoolVar(f"ad_{g}_{d_idx}")
+                model.Add(day_count >= active_day)
+                model.Add(day_count <= 8 * active_day)
+
+                first_p = model.NewIntVar(1, 8, f"fp_{g}_{d_idx}")
+                last_p = model.NewIntVar(1, 8, f"lp_{g}_{d_idx}")
+                for p in range(1, 9):
+                    o = occ[p]
+                    if isinstance(o, int):
+                        continue
+                    # If period p is occupied (o == 1): first_p <= p and last_p >= p
+                    model.Add(first_p <= p + 8 * (1 - o))
+                    model.Add(last_p >= p * o)
+
+                gaps = model.NewIntVar(0, 6, f"gap_{g}_{d_idx}")
+                model.Add(gaps >= last_p - first_p + 1 - day_count - 8 * (1 - active_day))
+                obj_terms.append(10 * gaps)
+
+        # S2: teacher daily spread (max - min across 5 days)
+        t_has_any = {m["teacher_id"] for m in meetings}
+        for tid in sorted(t_has_any):
+            max_day = prob["teachers"][tid]["max_day"]
+            t_max = model.NewIntVar(0, max_day, f"tmax_{tid}")
+            t_min = model.NewIntVar(0, max_day, f"tmin_{tid}")
+            for d_idx in range(num_days):
+                lv = teacher_day_load[(tid, d_idx)]
+                model.Add(t_max >= lv)
+                model.Add(t_min <= lv)
+            obj_terms.append(2 * (t_max - t_min))
+
+        if obj_terms:
+            model.Minimize(sum(obj_terms))
+
+    # 4. Inject Warm-Start Hint via model.AddHint() when provided (Agentic CP-SAT!)
+    if warm_state is not None:
+        for idx, a in enumerate(warm_state.assignment):
+            if a is None:
+                continue
+            d_idx, sp, _, _ = a
+            chosen_k = slot_lookup.get((idx, d_idx, sp))
+            if chosen_k is not None:
+                for k in range(len(meetings[idx]["valid_slots"])):
+                    model.AddHint(x[(idx, k)], 1 if k == chosen_k else 0)
+
+    # 5. Single-vCPU Cloud-Safe & 100% Deterministic Solver Parameters (Render 0.1 vCPU playbook!)
+    solver = cp_model.CpSolver()
+    solver.parameters.num_search_workers = 1
+    solver.parameters.random_seed = int(seed)
+    solver.parameters.max_time_in_seconds = max(0.5, float(time_limit_sec))
+    if det_time_limit is not None:
+        solver.parameters.max_deterministic_time = float(det_time_limit)
+    if not optimize_soft:
+        solver.parameters.linearization_level = 0
+        solver.parameters.cp_model_probing_level = 0
+        solver.parameters.symmetry_level = 0
+    else:
+        solver.parameters.linearization_level = 0
+
+    status_code = solver.Solve(model)
+    status_name = solver.StatusName(status_code)
+    elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
+
+    meta = {
+        "cpSatStatus": status_name,
+        "ortoolsVersion": ORTOOLS_VERSION,
+        "elapsedMs": elapsed_ms,
+        "objectiveValue": solver.ObjectiveValue() if status_code in (cp_model.OPTIMAL, cp_model.FEASIBLE) and optimize_soft else None,
+        "bestBound": solver.BestObjectiveBound() if status_code in (cp_model.OPTIMAL, cp_model.FEASIBLE) and optimize_soft else None,
+        "numConflicts": solver.NumConflicts(),
+        "numBranches": solver.NumBranches(),
     }
+
+    if status_code not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return None, meta
+
+    slot_choice = [None] * n
+    for idx, m in enumerate(meetings):
+        for k, slot_tuple in enumerate(m["valid_slots"]):
+            if solver.Value(x[(idx, k)]) == 1:
+                slot_choice[idx] = slot_tuple
+                break
+
+    state = assign_rooms_exact_from_slots(prob, slot_choice)
+    return state, meta
 
 
 def main():
@@ -945,13 +1014,12 @@ def main():
     opts = payload.get("options", {})
     strategy = str(opts.get("strategy", "agentic")).strip().lower()
     seed = int(opts.get("seed", 42))
-    time_limit = float(opts.get("timeLimitSec", 10.0))
-    time_limit = max(0.5, min(120.0, time_limit))
+    time_limit = max(0.5, min(120.0, float(opts.get("timeLimitSec", 10.0))))
 
     rng = random.Random(seed)
     agent_trace = []
 
-    emit_progress("init", 5, f"Building scheduling model (strategy={strategy}, seed={seed})")
+    emit_progress("init", 5, f"Building scheduling model (strategy={strategy}, seed={seed}, ortools={ORTOOLS_VERSION})")
     prob = build_problem(tables)
 
     # Stage 1: Feasibility Precheck Agent
@@ -966,23 +1034,24 @@ def main():
     })
 
     if diagnostics:
-        emit_progress("done", 100, f"Infeasible: {len(diagnostics)} blocking constraint(s) detected")
-        result = {
+        emit_progress("done", 100, f"Infeasible: {len(diagnostics)} blocking constraint(s)")
+        sys.stdout.write(json.dumps({
             "status": "INFEASIBLE",
             "strategy": strategy,
             "seed": seed,
+            "ortoolsVersion": ORTOOLS_VERSION,
             "solveTimeMs": round((time.monotonic() - t0) * 1000, 1),
             "entries": [],
             "agentTrace": agent_trace,
             "diagnostics": diagnostics,
-        }
-        sys.stdout.write(json.dumps(result, ensure_ascii=False))
+        }, ensure_ascii=False))
         return
 
     deadline = t0 + time_limit
 
+    # Strategy: greedy (Baseline)
     if strategy == "greedy":
-        emit_progress("greedy", 40, "Running chronological greedy baseline")
+        emit_progress("greedy", 45, "Running chronological greedy baseline")
         t_g = time.monotonic()
         state, unplaced = solve_greedy(prob, rng)
         g_ms = round((time.monotonic() - t_g) * 1000, 1)
@@ -994,93 +1063,168 @@ def main():
         })
         status = "FEASIBLE" if not unplaced else "PARTIAL"
         emit_progress("done", 100, f"Greedy baseline finished ({status})")
-        result = {
+        sys.stdout.write(json.dumps({
             "status": status,
             "strategy": strategy,
             "seed": seed,
+            "ortoolsVersion": ORTOOLS_VERSION,
             "solveTimeMs": round((time.monotonic() - t0) * 1000, 1),
             "entries": state.to_entries(),
             "unplacedCount": len(unplaced),
             "agentTrace": agent_trace,
-            "diagnostics": [
-                {
-                    "rule": "H12",
-                    "why": f"Greedy baseline could not place {len(unplaced)} meeting(s) without backtracking.",
-                    "where": "greedy",
-                    "howToFix": "Use strategy='agentic' or 'csp' for conflict-directed repair.",
-                }
-            ] if unplaced else [],
-        }
-        sys.stdout.write(json.dumps(result, ensure_ascii=False))
+            "diagnostics": [{
+                "rule": "H12",
+                "why": f"Greedy baseline could not place {len(unplaced)} meeting(s) without backtracking.",
+                "where": "greedy",
+                "howToFix": "Use strategy='agentic' (Agentic CP-SAT) for guaranteed 0-violation solving.",
+            }] if unplaced else [],
+        }, ensure_ascii=False))
         return
 
-    # Stage 2: CSP Feasibility Agent
-    emit_progress("csp", 30, "Solving hard constraints H1-H12 via MRV + Ejection-Chain CSP")
-    t_csp = time.monotonic()
-    csp_deadline = t0 + (time_limit * (0.65 if strategy == "agentic" else 0.95))
-    state, unplaced = solve_csp_feasible(prob, rng, csp_deadline, prefer_compact=(strategy == "agentic"))
-    csp_ms = round((time.monotonic() - t_csp) * 1000, 1)
+    # Strategy: csp (Pure Bitmask CSP feasibility without CP-SAT / soft polish)
+    if strategy == "csp":
+        emit_progress("csp", 40, "Solving hard constraints H1-H12 via pure Bitmask CSP")
+        t_csp = time.monotonic()
+        state, unplaced = solve_csp_feasible(prob, rng, deadline, prefer_compact=False)
+        csp_ms = round((time.monotonic() - t_csp) * 1000, 1)
+        agent_trace.append({
+            "agent": "BitmaskCSPAgent",
+            "status": "feasible" if not unplaced else "unknown",
+            "durationMs": csp_ms,
+            "details": f"Placed {len(prob['meetings']) - len(unplaced)}/{len(prob['meetings'])} meetings; softCost={state.total_soft_cost()}",
+        })
+        status = "FEASIBLE" if not unplaced else "UNKNOWN"
+        emit_progress("done", 100, f"Pure CSP finished ({status})")
+        sys.stdout.write(json.dumps({
+            "status": status,
+            "strategy": strategy,
+            "seed": seed,
+            "ortoolsVersion": ORTOOLS_VERSION,
+            "solveTimeMs": round((time.monotonic() - t0) * 1000, 1),
+            "entries": state.to_entries(),
+            "unplacedCount": len(unplaced),
+            "agentTrace": agent_trace,
+            "diagnostics": [],
+        }, ensure_ascii=False))
+        return
 
+    # Strategy: cpsat (Pure Google OR-Tools CP-SAT feasibility, no warm-start, no soft objective)
+    if strategy == "cpsat":
+        emit_progress("cpsat", 40, f"Running pure OR-Tools CP-SAT v{ORTOOLS_VERSION} (feasibility)")
+        state, meta = solve_with_ortools_cpsat(prob, seed, max(1.0, deadline - time.monotonic()), warm_state=None, optimize_soft=False)
+        agent_trace.append({
+            "agent": "PureCPSATAgent",
+            "status": str(meta.get("cpSatStatus", "UNKNOWN")).lower(),
+            "durationMs": meta.get("elapsedMs", 0),
+            "details": f"OR-Tools CP-SAT {ORTOOLS_VERSION} ({meta.get('cpSatStatus')}), conflicts={meta.get('numConflicts')}, softCost={state.total_soft_cost() if state else None}",
+        })
+        status = meta.get("cpSatStatus", "UNKNOWN") if state is not None else "UNKNOWN"
+        emit_progress("done", 100, f"Pure CP-SAT finished ({status})")
+        sys.stdout.write(json.dumps({
+            "status": status,
+            "strategy": strategy,
+            "seed": seed,
+            "ortoolsVersion": ORTOOLS_VERSION,
+            "solveTimeMs": round((time.monotonic() - t0) * 1000, 1),
+            "entries": state.to_entries() if state else [],
+            "unplacedCount": 0 if state else len(prob["meetings"]),
+            "agentTrace": agent_trace,
+            "diagnostics": [],
+        }, ensure_ascii=False))
+        return
+
+    # =========================================================================
+    # Default Strategy: agentic (Hybrid Agentic CP-SAT!)
+    #   Stage 2: WarmStartHintAgent (fast 0-violation Bitmask CSP + pre-polish)
+    #   Stage 3: CPSATOptimizerAgent (Google OR-Tools CP-SAT + AddHint + exact S1/S2/S3)
+    # =========================================================================
+    emit_progress("warmstart", 30, "Stage 2: Generating 0-violation warm-start hint via Bitmask CSP")
+    t_ws = time.monotonic()
+    ws_deadline = t0 + min(2.0, time_limit * 0.35)
+    warm_state, unplaced = solve_csp_feasible(prob, rng, ws_deadline, prefer_compact=True)
+    if not unplaced:
+        polish_warm_start(warm_state, rng, min(ws_deadline, time.monotonic() + 0.35))
+    else:
+        warm_state = None
+    ws_ms = round((time.monotonic() - t_ws) * 1000, 1)
+    ws_cost = warm_state.total_soft_cost() if warm_state else None
     agent_trace.append({
-        "agent": "ConstraintSatisfactionAgent",
-        "status": "feasible" if not unplaced else "unknown",
-        "durationMs": csp_ms,
-        "details": f"Placed {len(prob['meetings']) - len(unplaced)}/{len(prob['meetings'])} meetings; initialSoftCost={state.total_soft_cost() if state else None}",
+        "agent": "WarmStartHintAgent",
+        "status": "feasible" if warm_state is not None else "skipped",
+        "durationMs": ws_ms,
+        "details": f"Generated 0-violation AddHint warm-start (softCost={ws_cost})" if warm_state else "Delegating directly to CP-SAT",
     })
 
-    if unplaced:
-        emit_progress("done", 100, f"Could not place {len(unplaced)} meeting(s) within {time_limit}s")
-        result = {
+    # Stage 3: Google OR-Tools CP-SAT Exact Optimizer with AddHint
+    ensure_ortools()
+    emit_progress("cpsat_optimize", 65, f"Stage 3: Running OR-Tools CP-SAT v{ORTOOLS_VERSION} (AddHint + S1/S2/S3)")
+    remaining_budget = max(0.8, deadline - time.monotonic())
+    cp_budget = min(remaining_budget, 3.0 if len(prob["meetings"]) < 250 else 4.5)
+    det_budget = 0.8 if len(prob["meetings"]) < 100 else (1.2 if len(prob["meetings"]) < 250 else 2.0)
+    cp_state, cp_meta = solve_with_ortools_cpsat(
+        prob,
+        seed=seed,
+        time_limit_sec=cp_budget,
+        warm_state=warm_state,
+        optimize_soft=True,
+        det_time_limit=det_budget,
+    )
+
+    final_state = warm_state
+    final_status = "FEASIBLE"
+    cp_cost = cp_state.total_soft_cost() if cp_state is not None else None
+
+    if cp_state is not None:
+        if warm_state is None or cp_cost <= ws_cost:
+            final_state = cp_state
+            final_status = "OPTIMAL" if cp_meta.get("cpSatStatus") == "OPTIMAL" else "FEASIBLE"
+        else:
+            # Keep warm_state if it had strictly lower cost than time-bounded CP-SAT
+            final_state = warm_state
+            final_status = "FEASIBLE"
+
+    agent_trace.append({
+        "agent": "CPSATOptimizerAgent",
+        "status": str(cp_meta.get("cpSatStatus", "UNKNOWN")).lower(),
+        "durationMs": cp_meta.get("elapsedMs", 0),
+        "details": (
+            f"OR-Tools CP-SAT {ORTOOLS_VERSION} ({cp_meta.get('cpSatStatus')}), "
+            f"softCost {ws_cost} -> {cp_cost} (bound={cp_meta.get('bestBound')}, conflicts={cp_meta.get('numConflicts')})"
+        ),
+    })
+
+    if final_state is None:
+        emit_progress("done", 100, "Solver did not find a feasible solution within time limit")
+        sys.stdout.write(json.dumps({
             "status": "UNKNOWN",
             "strategy": strategy,
             "seed": seed,
+            "ortoolsVersion": ORTOOLS_VERSION,
             "solveTimeMs": round((time.monotonic() - t0) * 1000, 1),
-            "entries": state.to_entries() if state else [],
-            "unplacedCount": len(unplaced),
+            "entries": [],
+            "unplacedCount": len(prob["meetings"]),
             "agentTrace": agent_trace,
-            "diagnostics": [
-                {
-                    "rule": "H12",
-                    "why": f"{len(unplaced)} meeting(s) remained unplaced within timeLimitSec={time_limit}.",
-                    "where": ", ".join(prob["meetings"][i]["section_id"] for i in unplaced[:5]),
-                    "howToFix": "Increase timeLimitSec, try another seed, or relax tight teacher_unavailability / room capacity.",
-                }
-            ],
-        }
-        sys.stdout.write(json.dumps(result, ensure_ascii=False))
+            "diagnostics": [{
+                "rule": "H12",
+                "why": f"CP-SAT could not find a complete solution within {time_limit}s.",
+                "where": "solver",
+                "howToFix": "Increase timeLimitSec or relax tight teacher/room constraints.",
+            }],
+        }, ensure_ascii=False))
         return
 
-    # Stage 3: Soft-Quality Optimizer Agent (only for 'agentic' strategy!)
-    opt_stats = None
-    if strategy == "agentic":
-        emit_progress("optimize", 65, "Optimizing soft quality KPIs (S1 gaps, S2 teacher balance, S3 <=7/day)")
-        t_opt = time.monotonic()
-        # Cap polish budget cleanly so local + 0.1 vCPU runs stay super responsive
-        polish_budget = min(max(0.25, time_limit * 0.28), 1.8)
-        opt_deadline = min(deadline, time.monotonic() + polish_budget)
-        opt_stats = optimize_soft_quality(state, rng, opt_deadline)
-        opt_ms = round((time.monotonic() - t_opt) * 1000, 1)
-        agent_trace.append({
-            "agent": "SoftQualityOptimizerAgent",
-            "status": "optimized",
-            "durationMs": opt_ms,
-            "details": f"softCost {opt_stats['initialSoftCost']} -> {opt_stats['finalSoftCost']} ({opt_stats['movesAccepted']} improving moves in {opt_stats['iterations']} iters)",
-        })
-
-    status = "OPTIMAL" if (strategy == "agentic" and opt_stats and opt_stats["finalSoftCost"] == 0) else "FEASIBLE"
-    emit_progress("done", 100, f"Schedule ready ({status}, 0 hard violations)")
-
-    result = {
-        "status": status,
+    emit_progress("done", 100, f"Agentic CP-SAT finished ({final_status}, 0 hard violations)")
+    sys.stdout.write(json.dumps({
+        "status": final_status,
         "strategy": strategy,
         "seed": seed,
+        "ortoolsVersion": ORTOOLS_VERSION,
         "solveTimeMs": round((time.monotonic() - t0) * 1000, 1),
-        "entries": state.to_entries(),
+        "entries": final_state.to_entries(),
         "unplacedCount": 0,
         "agentTrace": agent_trace,
         "diagnostics": [],
-    }
-    sys.stdout.write(json.dumps(result, ensure_ascii=False))
+    }, ensure_ascii=False))
 
 
 if __name__ == "__main__":

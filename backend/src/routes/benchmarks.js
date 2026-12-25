@@ -41,9 +41,13 @@ export function createBenchmarksRouter({ store, config }) {
         throw new AppError(400, 'MISSING_TARGET', 'Provide either datasetId or sampleId');
       }
 
-      const includeCspFlag =
-        includeCsp === true || String(includeCsp || '').trim().toLowerCase() === 'true' || includeCsp === 1;
-      const strategies = includeCspFlag ? ['greedy', 'csp', 'agentic'] : ['greedy', 'agentic'];
+      const includeCpsatFlag =
+        req.body?.includeCpsat === true ||
+        String(req.body?.includeCpsat || '').trim().toLowerCase() === 'true' ||
+        includeCsp === true ||
+        String(includeCsp || '').trim().toLowerCase() === 'true' ||
+        includeCsp === 1;
+      const strategies = includeCpsatFlag ? ['greedy', 'cpsat', 'agentic'] : ['greedy', 'agentic'];
 
       const runs = await withWorkerMutex(async () => {
         const out = {};

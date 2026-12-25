@@ -25,10 +25,10 @@ function hashEntries(entries) {
 }
 
 const scenarios = [
-  { label: 'small (clean)', file: 'timetable_dataset_small.xlsx', autoClean: false, strategies: ['greedy', 'csp', 'agentic'], seed: 42, timeLimitSec: 5 },
-  { label: 'small_dirty (auto-cleaned)', file: 'timetable_dataset_small_DIRTY.xlsx', autoClean: true, strategies: ['greedy', 'agentic'], seed: 42, timeLimitSec: 5 },
-  { label: 'medium (clean)', file: 'timetable_dataset_medium.xlsx', autoClean: false, strategies: ['greedy', 'csp', 'agentic'], seed: 42, timeLimitSec: 8 },
-  { label: 'large (clean)', file: 'timetable_dataset_large.xlsx', autoClean: false, strategies: ['greedy', 'csp', 'agentic'], seed: 42, timeLimitSec: 12 },
+  { label: 'small (clean)', file: 'timetable_dataset_small.xlsx', autoClean: false, strategies: ['greedy', 'cpsat', 'agentic'], seed: 42, timeLimitSec: 6 },
+  { label: 'small_dirty (auto-cleaned)', file: 'timetable_dataset_small_DIRTY.xlsx', autoClean: true, strategies: ['greedy', 'agentic'], seed: 42, timeLimitSec: 6 },
+  { label: 'medium (clean)', file: 'timetable_dataset_medium.xlsx', autoClean: false, strategies: ['greedy', 'cpsat', 'agentic'], seed: 42, timeLimitSec: 8 },
+  { label: 'large (clean)', file: 'timetable_dataset_large.xlsx', autoClean: false, strategies: ['greedy', 'cpsat', 'agentic'], seed: 42, timeLimitSec: 12 },
 ];
 
 const rows = [];
