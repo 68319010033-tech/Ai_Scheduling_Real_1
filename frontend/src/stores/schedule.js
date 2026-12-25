@@ -52,9 +52,10 @@ export const useScheduleStore = defineStore('schedule', () => {
   const auth = useAuth()
   const dataset = useDatasetStore()
 
+  const FIXED_STRATEGY = 'agentic'
   const seedMode = ref('fixed') // 'fixed' | 'roll' | 'random'
   const seedValue = ref(2026)
-  const strategy = ref('agentic') // 'agentic' | 'csp' | 'greedy'
+  const strategy = ref(FIXED_STRATEGY) // Forced Agentic AI solver
   const timeLimitSec = ref(15)
   const softConfig = ref(createDefaultSoftConfig())
   const customConstraints = ref([])
@@ -104,7 +105,7 @@ export const useScheduleStore = defineStore('schedule', () => {
     if (cfg) {
       seedMode.value = cfg.seedMode || 'fixed'
       seedValue.value = Number(cfg.seedValue) || 2026
-      strategy.value = cfg.strategy || 'agentic'
+      strategy.value = FIXED_STRATEGY
       timeLimitSec.value = Number(cfg.timeLimitSec) || 15
       softConfig.value = { ...createDefaultSoftConfig(), ...(cfg.softConfig || {}) }
       customConstraints.value = Array.isArray(cfg.customConstraints) ? cfg.customConstraints : []
@@ -129,7 +130,7 @@ export const useScheduleStore = defineStore('schedule', () => {
         JSON.stringify({
           seedMode: seedMode.value,
           seedValue: seedValue.value,
-          strategy: strategy.value,
+          strategy: FIXED_STRATEGY,
           timeLimitSec: timeLimitSec.value,
           softConfig: softConfig.value,
           customConstraints: customConstraints.value,
@@ -263,8 +264,8 @@ export const useScheduleStore = defineStore('schedule', () => {
     if (auth.backendOnline && !forceLocal && dataset.datasetId && !dataset.datasetId.startsWith('ds-')) {
       try {
         pushActivity(
-          `เชื่อมต่อเซิร์ฟเวอร์ Backend (/api/jobs • กลยุทธ์ ${strategy.value})...`,
-          `Submitting ${strategy.value} job to Backend (/api/jobs)...`,
+          'เชื่อมต่อเซิร์ฟเวอร์ Backend (/api/jobs • Agentic AI)...',
+          'Submitting Agentic AI job to Backend (/api/jobs)...',
         )
         const idempotencyKey = createUuid()
         const jobRes = await apiRequest('/jobs', {
@@ -272,7 +273,7 @@ export const useScheduleStore = defineStore('schedule', () => {
           headers: { 'Idempotency-Key': idempotencyKey },
           body: {
             datasetId: dataset.datasetId,
-            strategy: strategy.value,
+            strategy: FIXED_STRATEGY,
             seed: Number(seedValue.value) || 2026,
             timeLimitSec: Number(timeLimitSec.value) || 15,
             softConfig: softConfig.value,
@@ -309,7 +310,7 @@ export const useScheduleStore = defineStore('schedule', () => {
                 datasetId: dataset.datasetId,
                 datasetVersion: dataset.datasetVersion,
                 status: audit.valid ? (audit.totalSoftPenalty === 0 ? 'OPTIMAL' : 'FEASIBLE') : 'PARTIAL',
-                strategy: strategy.value,
+                strategy: FIXED_STRATEGY,
                 seed: Number(seedValue.value) || 2026,
                 engine: 'backend',
                 createdAt: new Date().toISOString(),
@@ -349,12 +350,12 @@ export const useScheduleStore = defineStore('schedule', () => {
       }
     }
 
-    // Fast Browser Fallback Solver (H1-H12 + S1-S3 + Custom Constraints + Strategy)
+    // Fast Browser Fallback Solver (H1-H12 + S1-S3 + Custom Constraints • Forced Agentic AI)
     const res = await runLocalScheduleSolver({
       tables: dataset.tables,
       customConstraints: customConstraints.value,
       softConfig: softConfig.value,
-      strategy: strategy.value,
+      strategy: FIXED_STRATEGY,
       seed: Number(seedValue.value) || 2026,
       timeBudgetMs: Math.max(3000, (Number(timeLimitSec.value) || 15) * 1000),
       shouldCancel: () => cancelRequested,
@@ -390,7 +391,7 @@ export const useScheduleStore = defineStore('schedule', () => {
       datasetId: dataset.datasetId || 'local',
       datasetVersion: dataset.datasetVersion,
       status: res.status,
-      strategy: strategy.value,
+      strategy: FIXED_STRATEGY,
       seed: Number(seedValue.value) || 2026,
       engine: 'browser',
       createdAt: new Date().toISOString(),

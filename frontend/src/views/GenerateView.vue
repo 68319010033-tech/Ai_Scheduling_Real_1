@@ -197,24 +197,6 @@ const solverStatusInfo = computed(() => {
   return null
 })
 
-const strategyOptions = computed(() => [
-  {
-    id: 'agentic',
-    name: 'Agentic AI',
-    desc: tr('MRV + แก้การชน + ปรับสมดุล S1–S3 หลายรอบ (แนะนำ)', 'MRV + repair + multi-pass S1–S3 optimization (Recommended)'),
-  },
-  {
-    id: 'csp',
-    name: 'CSP Solver',
-    desc: tr('เน้นผ่านกฎ Hard H1–H12 ด้วยการสลับแก้การชน (MRV + Repair)', 'Constraint satisfaction focused on 0 hard conflicts'),
-  },
-  {
-    id: 'greedy',
-    name: 'Greedy Baseline',
-    desc: tr('วางแบบเร็วพื้นฐาน ไม่ปรับแก้การชน/ไม่ปรับ S1–S3 (ไว้เทียบผล)', 'Fast baseline without repair or soft optimization'),
-  },
-])
-
 function formatStrategyLabel(id) {
   if (id === 'agentic') return 'Agentic AI'
   if (id === 'csp') return 'CSP Solver'
@@ -443,33 +425,6 @@ onMounted(() => {
               <span>{{ schedule.activeSchedule ? tr('จัดตารางใหม่อีกครั้ง', 'Regenerate Schedule') : tr('เริ่มจัดตารางสอน', 'Generate Schedule') }}</span>
             </button>
           </div>
-        </div>
-
-        <!-- Strategy Selector (Agentic / CSP / Greedy) + Time Limit -->
-        <div class="grid gap-2.5 sm:grid-cols-3">
-          <button
-            v-for="opt in strategyOptions"
-            :key="opt.id"
-            type="button"
-            class="cursor-pointer rounded-xl border p-3 text-left transition-colors"
-            :class="
-              schedule.strategy === opt.id
-                ? 'border-primary-700 bg-emerald-50 text-primary-900'
-                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-            "
-            @click="schedule.strategy = opt.id; schedule.persistConfig()"
-          >
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-bold">{{ opt.name }}</span>
-              <span
-                v-if="schedule.strategy === opt.id"
-                class="rounded-full bg-primary-700 px-2 py-0.5 text-[10px] font-bold text-white"
-              >
-                {{ tr('เลือกอยู่', 'Active') }}
-              </span>
-            </div>
-            <p class="mt-1 text-[11px] opacity-85">{{ opt.desc }}</p>
-          </button>
         </div>
 
         <!-- Collapsible Seed / Time Limit Controls -->
