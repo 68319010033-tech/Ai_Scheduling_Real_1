@@ -1,0 +1,29 @@
+{
+  "name": "ai-scheduling-backend",
+  "version": "1.0.0",
+  "description": "Backend-only Express ESM API for vocational timetable scheduling with automated dirty-data auditing, cleansing, and multi-format Excel/CSV/ZIP ingestion",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test --test-concurrency=1 test/*.test.js",
+    "smoke": "node scripts/smoke-test.js",
+    "benchmark": "node scripts/benchmark.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^18.0.10",
+    "exceljs": "^4.4.0",
+    "express": "^5.1.0",
+    "firebase-admin": "^14.7.0",
+    "google-auth-library": "^11.4.1",
+    "jsonwebtoken": "^9.0.2",
+    "jszip": "^3.10.1",
+    "multer": "^2.0.2"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
