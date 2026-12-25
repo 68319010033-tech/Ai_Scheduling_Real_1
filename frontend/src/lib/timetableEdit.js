@@ -1,5 +1,41 @@
 import { buildSchedulingContext, crossesLunchBreak } from './diagnostics.js'
 
+export const DISPLAY_MIN_PERIODS = 12
+
+const DEFAULT_PERIOD_TIMES = {
+  1: '08:00-09:00',
+  2: '09:00-10:00',
+  3: '10:00-11:00',
+  4: '11:00-12:00',
+  5: '13:00-14:00',
+  6: '14:00-15:00',
+  7: '15:00-16:00',
+  8: '16:00-17:00',
+  9: '17:00-18:00',
+  10: '18:00-19:00',
+  11: '19:00-20:00',
+  12: '20:00-21:00',
+}
+
+/**
+ * Always display at least 12 periods (P1–P12) in timetable views & exports,
+ * even when periods 9–12 have no scheduled classes.
+ */
+export function getDisplayPeriods(periods = []) {
+  const numeric = (periods || []).map((p) => Number(p)).filter((p) => Number.isFinite(p) && p >= 1)
+  const maxPeriod = Math.max(DISPLAY_MIN_PERIODS, ...numeric)
+  return Array.from({ length: maxPeriod }, (_, i) => i + 1)
+}
+
+export function getFallbackPeriodTime(period) {
+  const p = Number(period)
+  if (DEFAULT_PERIOD_TIMES[p]) return DEFAULT_PERIOD_TIMES[p]
+  if (!Number.isFinite(p) || p < 1) return ''
+  const startHour = p <= 4 ? 7 + p : 8 + p
+  const endHour = startHour + 1
+  return `${String(startHour).padStart(2, '0')}:00-${String(endHour).padStart(2, '0')}:00`
+}
+
 /**
  * Deterministic golden-angle HSL palette per subject_id (CLAUDE-frontend.md):
  * hue = round((i * 137.508) mod 360)

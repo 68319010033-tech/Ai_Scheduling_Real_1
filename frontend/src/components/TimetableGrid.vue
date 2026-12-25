@@ -1,6 +1,7 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { tr } from '../lib/preferences'
+import { getDisplayPeriods, getFallbackPeriodTime } from '../lib/timetableEdit'
 
 const props = defineProps({
   days: {
@@ -9,7 +10,7 @@ const props = defineProps({
   },
   periods: {
     type: Array,
-    default: () => [1, 2, 3, 4, 5, 6, 7, 8],
+    default: () => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
   },
   slotMap: {
     type: Object, // Map<`${day}|${period}`, timeslot>
@@ -53,27 +54,52 @@ const props = defineProps({
   },
 })
 
-const emit = defineEmits(['select-entry', 'start-move', 'drop-slot'])
+const emit = defineEmits(['select-entry', 'start-move', 'drop-slot', 'cancel-move'])
 
-const morningPeriods = computed(() => props.periods.filter((p) => p <= 4))
-const afternoonPeriods = computed(() => props.periods.filter((p) => p >= 5))
+// Pointer-based press-hold & drag state (reliable across mouse, trackpad, touch & zero HTML5 drag cancellation)
+const isPointerDragging = ref(false)
+const pointerGhost = ref(null) // { x, y, entry }
+const hoveredDropSlot = ref(null) // { day, period }
+
+let pendingPointer = null // { pointerId, startX, startY, entry, holdTimer }
+let suppressNextClick = false
+
+const effectivePeriods = computed(() => getDisplayPeriods(props.periods))
+const morningPeriods = computed(() => effectivePeriods.value.filter((p) => p <= 4))
+const afternoonPeriods = computed(() => effectivePeriods.value.filter((p) => p >= 5))
 
 function getPeriodTime(period) {
   for (const d of props.days) {
     const ts = props.slotMap.get(`${d}|${period}`)
     if (ts?.time) return ts.time
   }
-  return ''
+  return getFallbackPeriodTime(period)
+}
+
+function isSlotInHoveredPreview(day, period) {
+  if (!props.movingEntry || !hoveredDropSlot.value) return false
+  if (hoveredDropSlot.value.day !== day) return false
+  const evalInfo = props.moveSlotEvaluations?.get(`${day}|${hoveredDropSlot.value.period}`)
+  if (!evalInfo?.valid) return false
+  const start = hoveredDropSlot.value.period
+  const len = Number(props.movingEntry.length) || 1
+  return period >= start && period <= start + len - 1
 }
 
 /**
- * Build cell sequences for a given day and half-day period slice (1..4 or 5..8),
- * merging consecutive spans cleanly and handling overlapping anomalies gracefully.
+ * Build cell sequences for a given day and half-day period slice (1..4 or 5..12).
+ * When movingEntry is active (via press-hold drag OR click-move), split the moving
+ * entry's own cells into individual drop-target cells so the user can shift a block
+ * even by +1/-1 period seamlessly.
  */
 function buildHalfDayCells(day, periodSlice) {
   const dayEntries = props.entries
     .filter((e) => e.day === day)
     .sort((a, b) => a.start_period - b.start_period)
+
+  const movingKey = props.movingEntry
+    ? `${props.movingEntry.section_id}#${props.movingEntry.meeting_no}`
+    : ''
 
   const cells = []
   let idx = 0
@@ -82,29 +108,13 @@ function buildHalfDayCells(day, periodSlice) {
     const starting = dayEntries.filter((e) => e.start_period === p)
     const covering = dayEntries.filter((e) => e.start_period < p && e.end_period >= p)
 
-    if (starting.length > 0 && !props.movingEntry) {
-      // Normal mode: merge span cleanly up to half-day boundary
-      const primary = starting[0]
-      const maxSpan = periodSlice.length - idx
-      const span = Math.min(primary.length, maxSpan)
-      cells.push({
-        type: 'entry',
-        day,
-        period: p,
-        span,
-        entry: primary,
-        overlapCount: starting.length,
-      })
-      idx += span
-      continue
-    }
+    if (starting.length > 0) {
+      const candidates = props.movingEntry
+        ? starting.filter((e) => e.key !== movingKey)
+        : starting
 
-    if (starting.length > 0 && props.movingEntry) {
-      // During move mode: keep non-moving entries rendered, while the moving entry's own slots show target overlays
-      const movingKey = `${props.movingEntry.section_id}#${props.movingEntry.meeting_no}`
-      const nonMoving = starting.filter((e) => e.key !== movingKey)
-      if (nonMoving.length > 0) {
-        const primary = nonMoving[0]
+      if (candidates.length > 0) {
+        const primary = candidates[0]
         const maxSpan = periodSlice.length - idx
         const span = Math.min(primary.length, maxSpan)
         cells.push({
@@ -113,7 +123,7 @@ function buildHalfDayCells(day, periodSlice) {
           period: p,
           span,
           entry: primary,
-          overlapCount: nonMoving.length,
+          overlapCount: candidates.length,
           evalInfo: props.moveSlotEvaluations?.get(`${day}|${p}`) || null,
         })
         idx += span
@@ -121,9 +131,14 @@ function buildHalfDayCells(day, periodSlice) {
       }
     }
 
-    if (covering.length > 0 && !props.movingEntry) {
-      idx += 1
-      continue
+    if (covering.length > 0) {
+      const activeCover = props.movingEntry
+        ? covering.filter((e) => e.key !== movingKey)
+        : covering
+      if (activeCover.length > 0) {
+        idx += 1
+        continue
+      }
     }
 
     const ts = props.slotMap.get(`${day}|${p}`)
@@ -175,21 +190,151 @@ function entryLine3(entry) {
   return `${entry.teacher_name} [${entry.room_id}]`
 }
 
-function onDragStart(event, entry) {
-  if (!props.interactive || props.capturingPng) return
-  event.dataTransfer?.setData('text/plain', entry.key)
-  emit('start-move', entry)
+function resolveSlotUnderPoint(clientX, clientY) {
+  if (typeof document === 'undefined') return null
+  const el = document.elementFromPoint(clientX, clientY)
+  const cell = el?.closest?.('[data-slot-day][data-slot-period]')
+  if (!cell) return null
+  const day = cell.getAttribute('data-slot-day')
+  const period = Number(cell.getAttribute('data-slot-period'))
+  if (!day || !Number.isFinite(period)) return null
+  return { day, period }
 }
 
-function onDropSlot(day, period) {
-  if (!props.interactive || !props.movingEntry) return
-  emit('drop-slot', { day, period })
+function activatePointerDrag(entry, clientX, clientY) {
+  if (isPointerDragging.value) return
+  isPointerDragging.value = true
+  suppressNextClick = true
+  pointerGhost.value = { x: clientX, y: clientY, entry }
+  emit('start-move', entry)
+  hoveredDropSlot.value = resolveSlotUnderPoint(clientX, clientY)
+}
+
+function cleanupPointerListeners() {
+  if (pendingPointer?.holdTimer) {
+    clearTimeout(pendingPointer.holdTimer)
+  }
+  pendingPointer = null
+  window.removeEventListener('pointermove', onWindowPointerMove)
+  window.removeEventListener('pointerup', onWindowPointerUp)
+  window.removeEventListener('pointercancel', onWindowPointerCancel)
+}
+
+function onEntryPointerDown(event, entry) {
+  if (!props.interactive || props.capturingPng) return
+  if (event.button !== 0) return // Primary mouse button / touch only
+
+  cleanupPointerListeners()
+  const startX = event.clientX
+  const startY = event.clientY
+
+  // Press-and-hold (200ms) OR dragging > 6px activates drag immediately
+  const holdTimer = window.setTimeout(() => {
+    if (pendingPointer) {
+      activatePointerDrag(entry, pendingPointer.lastX, pendingPointer.lastY)
+    }
+  }, 200)
+
+  pendingPointer = {
+    pointerId: event.pointerId,
+    startX,
+    startY,
+    lastX: startX,
+    lastY: startY,
+    entry,
+    holdTimer,
+  }
+
+  window.addEventListener('pointermove', onWindowPointerMove)
+  window.addEventListener('pointerup', onWindowPointerUp)
+  window.addEventListener('pointercancel', onWindowPointerCancel)
+}
+
+function onWindowPointerMove(event) {
+  if (!pendingPointer) return
+  pendingPointer.lastX = event.clientX
+  pendingPointer.lastY = event.clientY
+
+  if (!isPointerDragging.value) {
+    const dx = event.clientX - pendingPointer.startX
+    const dy = event.clientY - pendingPointer.startY
+    if (Math.hypot(dx, dy) >= 6) {
+      if (pendingPointer.holdTimer) {
+        clearTimeout(pendingPointer.holdTimer)
+        pendingPointer.holdTimer = null
+      }
+      activatePointerDrag(pendingPointer.entry, event.clientX, event.clientY)
+    }
+    return
+  }
+
+  // Update floating ghost & hovered green target slot
+  if (pointerGhost.value) {
+    pointerGhost.value = {
+      ...pointerGhost.value,
+      x: event.clientX,
+      y: event.clientY,
+    }
+  }
+  hoveredDropSlot.value = resolveSlotUnderPoint(event.clientX, event.clientY)
+}
+
+function onWindowPointerUp(event) {
+  const wasDragging = isPointerDragging.value
+  const hit = wasDragging ? resolveSlotUnderPoint(event.clientX, event.clientY) : null
+
+  cleanupPointerListeners()
+  isPointerDragging.value = false
+  pointerGhost.value = null
+  hoveredDropSlot.value = null
+
+  if (!wasDragging) return
+
+  // Clear click suppression right after the browser finishes the click microtask
+  window.setTimeout(() => {
+    suppressNextClick = false
+  }, 60)
+
+  if (hit && props.moveSlotEvaluations?.get(`${hit.day}|${hit.period}`)?.valid) {
+    emit('drop-slot', hit)
+  } else {
+    emit('cancel-move')
+  }
+}
+
+function onWindowPointerCancel() {
+  const wasDragging = isPointerDragging.value
+  cleanupPointerListeners()
+  isPointerDragging.value = false
+  pointerGhost.value = null
+  hoveredDropSlot.value = null
+  suppressNextClick = false
+  if (wasDragging) {
+    emit('cancel-move')
+  }
+}
+
+function onEntryClick(entry) {
+  if (suppressNextClick) {
+    suppressNextClick = false
+    return
+  }
+  emit('select-entry', entry)
 }
 
 function onClickSlot(day, period) {
+  if (suppressNextClick) {
+    suppressNextClick = false
+    return
+  }
   if (!props.interactive || !props.movingEntry) return
+  hoveredDropSlot.value = null
   emit('drop-slot', { day, period })
 }
+
+onBeforeUnmount(() => {
+  cleanupPointerListeners()
+})
 </script>
 
 <template>
@@ -198,10 +343,11 @@ function onClickSlot(day, period) {
     :class="{
       'timetable-formal paper-surface': displayMode === 'formal' || capturingPng,
       'capturing-png p-3': capturingPng,
+      'select-none': isPointerDragging,
     }"
   >
     <table
-      class="font-table w-full min-w-[780px] table-fixed border-collapse text-center text-xs"
+      class="font-table w-full min-w-[1120px] table-fixed border-collapse text-center text-xs"
       :class="displayMode === 'formal' || capturingPng ? 'border border-black text-black' : 'border border-slate-300'"
     >
       <thead>
@@ -234,7 +380,7 @@ function onClickSlot(day, period) {
             <div class="text-[9px] font-normal">12-13</div>
           </th>
 
-          <!-- Afternoon Periods 5..8 -->
+          <!-- Afternoon / Evening Periods 5..12 -->
           <th
             v-for="p in afternoonPeriods"
             :key="`h-${p}`"
@@ -266,12 +412,12 @@ function onClickSlot(day, period) {
               class="h-[74px] border p-1 align-middle transition-opacity"
               :class="[
                 displayMode === 'formal' || capturingPng ? 'border-black bg-white text-black' : 'border-slate-300',
-                interactive && !capturingPng ? 'cursor-pointer' : '',
+                interactive && !capturingPng ? 'cursor-grab select-none active:cursor-grabbing' : '',
                 highlightFilter.kind !== 'all' && !isEntryHighlighted(cell.entry) ? 'opacity-25' : 'opacity-100',
               ]"
-              :draggable="interactive && !capturingPng"
-              @dragstart="onDragStart($event, cell.entry)"
-              @click="emit('select-entry', cell.entry)"
+              :data-entry-key="cell.entry.key"
+              @pointerdown="onEntryPointerDown($event, cell.entry)"
+              @click="onEntryClick(cell.entry)"
             >
               <div
                 class="flex h-full min-h-[62px] flex-col items-center justify-center px-1.5 py-1 leading-snug"
@@ -331,26 +477,29 @@ function onClickSlot(day, period) {
 
             <td
               v-else
+              :data-slot-day="day"
+              :data-slot-period="cell.period"
+              :data-slot-valid="movingEntry && cell.evalInfo?.valid ? 'true' : 'false'"
               class="h-[74px] border p-1 align-middle transition-colors"
               :class="[
                 displayMode === 'formal' || capturingPng
                   ? 'border-black bg-white'
-                  : movingEntry && cell.evalInfo?.valid
-                    ? 'cursor-pointer border-2 border-emerald-500 bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
-                    : movingEntry && cell.evalInfo && !cell.evalInfo.valid
-                      ? 'border-red-300 bg-red-50 text-red-700'
-                      : isCustomBlockedSlot(day, cell.period)
-                        ? 'border-red-400 bg-red-50 text-red-700'
-                        : 'border-slate-300 bg-white',
+                  : movingEntry && isSlotInHoveredPreview(day, cell.period)
+                    ? 'tt-drop-hover cursor-pointer border-2 border-emerald-700 bg-emerald-300 text-emerald-950 ring-2 ring-emerald-500 ring-inset'
+                    : movingEntry && cell.evalInfo?.valid
+                      ? 'tt-drop-valid cursor-pointer border-2 border-emerald-500 bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
+                      : movingEntry && cell.evalInfo && !cell.evalInfo.valid
+                        ? 'border-red-300 bg-red-50 text-red-700'
+                        : isCustomBlockedSlot(day, cell.period)
+                          ? 'border-red-400 bg-red-50 text-red-700'
+                          : 'border-slate-300 bg-white',
               ]"
               :title="movingEntry && cell.evalInfo && !cell.evalInfo.valid ? tr(cell.evalInfo.reasonTh, cell.evalInfo.reasonEn) : ''"
-              @dragover.prevent
-              @drop.prevent="onDropSlot(day, cell.period)"
               @click="onClickSlot(day, cell.period)"
             >
               <template v-if="movingEntry && cell.evalInfo">
                 <span v-if="cell.evalInfo.valid" class="text-[11px] font-bold">
-                  {{ tr('วางได้', 'Drop here') }}
+                  {{ isSlotInHoveredPreview(day, cell.period) ? tr('ปล่อยเพื่อวาง', 'Release') : tr('วางได้', 'Drop here') }}
                 </span>
                 <span v-else class="block text-[10px] font-semibold leading-tight">
                   {{ tr(cell.evalInfo.shortTh, cell.evalInfo.shortEn) }}
@@ -374,7 +523,7 @@ function onClickSlot(day, period) {
             </div>
           </td>
 
-          <!-- Afternoon Cells (5..8) -->
+          <!-- Afternoon / Evening Cells (5..12) -->
           <template v-for="(cell, cIdx) in buildHalfDayCells(day, afternoonPeriods)" :key="`a-${day}-${cIdx}`">
             <td
               v-if="cell.type === 'entry'"
@@ -382,12 +531,12 @@ function onClickSlot(day, period) {
               class="h-[74px] border p-1 align-middle transition-opacity"
               :class="[
                 displayMode === 'formal' || capturingPng ? 'border-black bg-white text-black' : 'border-slate-300',
-                interactive && !capturingPng ? 'cursor-pointer' : '',
+                interactive && !capturingPng ? 'cursor-grab select-none active:cursor-grabbing' : '',
                 highlightFilter.kind !== 'all' && !isEntryHighlighted(cell.entry) ? 'opacity-25' : 'opacity-100',
               ]"
-              :draggable="interactive && !capturingPng"
-              @dragstart="onDragStart($event, cell.entry)"
-              @click="emit('select-entry', cell.entry)"
+              :data-entry-key="cell.entry.key"
+              @pointerdown="onEntryPointerDown($event, cell.entry)"
+              @click="onEntryClick(cell.entry)"
             >
               <div
                 class="flex h-full min-h-[62px] flex-col items-center justify-center px-1.5 py-1 leading-snug"
@@ -447,26 +596,29 @@ function onClickSlot(day, period) {
 
             <td
               v-else
+              :data-slot-day="day"
+              :data-slot-period="cell.period"
+              :data-slot-valid="movingEntry && cell.evalInfo?.valid ? 'true' : 'false'"
               class="h-[74px] border p-1 align-middle transition-colors"
               :class="[
                 displayMode === 'formal' || capturingPng
                   ? 'border-black bg-white'
-                  : movingEntry && cell.evalInfo?.valid
-                    ? 'cursor-pointer border-2 border-emerald-500 bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
-                    : movingEntry && cell.evalInfo && !cell.evalInfo.valid
-                      ? 'border-red-300 bg-red-50 text-red-700'
-                      : isCustomBlockedSlot(day, cell.period)
-                        ? 'border-red-400 bg-red-50 text-red-700'
-                        : 'border-slate-300 bg-white',
+                  : movingEntry && isSlotInHoveredPreview(day, cell.period)
+                    ? 'tt-drop-hover cursor-pointer border-2 border-emerald-700 bg-emerald-300 text-emerald-950 ring-2 ring-emerald-500 ring-inset'
+                    : movingEntry && cell.evalInfo?.valid
+                      ? 'tt-drop-valid cursor-pointer border-2 border-emerald-500 bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
+                      : movingEntry && cell.evalInfo && !cell.evalInfo.valid
+                        ? 'border-red-300 bg-red-50 text-red-700'
+                        : isCustomBlockedSlot(day, cell.period)
+                          ? 'border-red-400 bg-red-50 text-red-700'
+                          : 'border-slate-300 bg-white',
               ]"
               :title="movingEntry && cell.evalInfo && !cell.evalInfo.valid ? tr(cell.evalInfo.reasonTh, cell.evalInfo.reasonEn) : ''"
-              @dragover.prevent
-              @drop.prevent="onDropSlot(day, cell.period)"
               @click="onClickSlot(day, cell.period)"
             >
               <template v-if="movingEntry && cell.evalInfo">
                 <span v-if="cell.evalInfo.valid" class="text-[11px] font-bold">
-                  {{ tr('วางได้', 'Drop here') }}
+                  {{ isSlotInHoveredPreview(day, cell.period) ? tr('ปล่อยเพื่อวาง', 'Release') : tr('วางได้', 'Drop here') }}
                 </span>
                 <span v-else class="block text-[10px] font-semibold leading-tight">
                   {{ tr(cell.evalInfo.shortTh, cell.evalInfo.shortEn) }}
@@ -480,5 +632,37 @@ function onClickSlot(day, period) {
         </tr>
       </tbody>
     </table>
+
+    <!-- Floating Drag Ghost Card (follows cursor without shifting table layout) -->
+    <div
+      v-if="isPointerDragging && pointerGhost"
+      class="pointer-events-none fixed z-50 -translate-x-1/2 -translate-y-1/2 rounded-xl border-2 border-emerald-700 bg-white px-3 py-2 text-center shadow-xl"
+      :style="{
+        left: `${pointerGhost.x}px`,
+        top: `${pointerGhost.y}px`,
+        backgroundColor: pointerGhost.entry.palette?.backgroundColor || '#ecfdf5',
+        color: pointerGhost.entry.palette?.color || '#064e3b',
+      }"
+    >
+      <div class="text-xs font-bold leading-tight">{{ pointerGhost.entry.subject_id }}</div>
+      <div class="max-w-[160px] truncate text-[11px] font-semibold">{{ pointerGhost.entry.subject_name }}</div>
+      <div class="text-[10px] font-semibold opacity-80">
+        {{ tr(`${pointerGhost.entry.length} คาบ • ปล่อยบนช่องสีเขียว`, `${pointerGhost.entry.length}p • Drop on green`) }}
+      </div>
+    </div>
   </div>
 </template>
+
+<style>
+:root[data-theme="dark"] .tt-drop-valid {
+  background-color: rgba(16, 185, 129, 0.24) !important;
+  border-color: #34d399 !important;
+  color: #d1fae5 !important;
+}
+
+:root[data-theme="dark"] .tt-drop-hover {
+  background-color: rgba(16, 185, 129, 0.45) !important;
+  border-color: #6ee7b7 !important;
+  color: #ecfdf5 !important;
+}
+</style>

@@ -5,6 +5,8 @@ import {
   buildEntitySubjectSummary,
   enrichScheduleEntries,
   filterEntriesForEntity,
+  getDisplayPeriods,
+  getFallbackPeriodTime,
 } from './timetableEdit'
 
 function escapeHtml(text) {
@@ -33,8 +35,9 @@ export function renderFormalSheetHtml({
   compact = false,
 }) {
   const summaryRows = buildEntitySubjectSummary(entityEntries)
-  const morningPeriods = ctx.periods.filter((p) => p <= 4)
-  const afternoonPeriods = ctx.periods.filter((p) => p >= 5)
+  const displayPeriods = getDisplayPeriods(ctx.periods)
+  const morningPeriods = displayPeriods.filter((p) => p <= 4)
+  const afternoonPeriods = displayPeriods.filter((p) => p >= 5)
 
   let entityTitle = entityId
   let entitySub = ''
@@ -57,7 +60,7 @@ export function renderFormalSheetHtml({
       const ts = ctx.slotMap.get(`${d}|${p}`)
       if (ts?.time) return ts.time
     }
-    return ''
+    return getFallbackPeriodTime(p)
   }
 
   const topHeader = [institutionName.trim(), termLabel.trim()].filter(Boolean).join(' • ')

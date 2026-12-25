@@ -34,6 +34,7 @@ import {
   evaluateMoveTarget,
   filterEntriesForEntity,
   findMergeablePartner,
+  getDisplayPeriods,
   getEntryKey,
   mergeTwoBlocks,
   splitBlockByOne,
@@ -62,6 +63,7 @@ const editNotice = ref({ type: '', text: '' })
 const modalRef = ref(null)
 
 const ctx = computed(() => buildSchedulingContext(dataset.tables))
+const displayPeriods = computed(() => getDisplayPeriods(ctx.value.periods))
 
 const enrichedEntries = computed(() => {
   if (!schedule.hasValidResult) return []
@@ -154,7 +156,7 @@ const moveSlotEvaluations = computed(() => {
   if (!movingEntry.value || !schedule.activeSchedule) return null
   const map = new Map()
   for (const day of ctx.value.days) {
-    for (const period of ctx.value.periods) {
+    for (const period of displayPeriods.value) {
       const res = evaluateMoveTarget({
         tables: dataset.tables,
         allEntries: schedule.activeSchedule.entries,
@@ -226,6 +228,10 @@ function beginMoveEntry(entry) {
   }
 }
 
+function cancelMoveEntry() {
+  movingEntry.value = null
+}
+
 async function handleDropSlot({ day, period }) {
   if (!movingEntry.value || !schedule.activeSchedule) return
   const evalRes = moveSlotEvaluations.value?.get(`${day}|${period}`)
@@ -257,7 +263,7 @@ async function handleDropSlot({ day, period }) {
       start_period: period,
       room_id: evalRes.preferredRoomId,
       nextEntries,
-      movedKey,
+      movedKey: movingKey,
     })
     editNotice.value = {
       type: 'success',
@@ -623,31 +629,31 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- Active Move Banner or Notice -->
+      <!-- Floating Move Mode Banner (fixed bottom so starting a drag never shifts the timetable!) -->
       <div
         v-if="movingEntry"
         role="status"
         aria-live="polite"
-        class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-semibold text-primary-900"
+        class="fixed bottom-5 left-1/2 z-40 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-emerald-600 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-primary-900 shadow-xl"
       >
         <div class="flex items-center gap-2">
-          <Move class="size-4 text-primary-700" />
+          <Move class="size-4 shrink-0 text-primary-700" />
           <span>
             {{
               tr(
-                `โหมดย้ายคาบ: ${movingEntry.section_id} (${movingEntry.subject_id} • ${movingEntry.length} คาบ) — ช่องสีเขียว = วางได้, ช่องสีแดง = ติดเงื่อนไข`,
-                `Move Mode: ${movingEntry.section_id} (${movingEntry.subject_id} • ${movingEntry.length}p) — Green = valid, Red = blocked with reason`,
+                `กำลังย้าย ${movingEntry.section_id} (${movingEntry.subject_id} • ${movingEntry.length} คาบ) — ปล่อยหรือคลิกลงช่องสีเขียวเพื่อย้ายทันที`,
+                `Moving ${movingEntry.section_id} (${movingEntry.subject_id} • ${movingEntry.length}p) — Release or click any green slot`,
               )
             }}
           </span>
         </div>
         <button type="button" class="btn-ghost min-h-8 px-3 py-1 text-xs" @click="movingEntry = null">
-          {{ tr('ยกเลิกการย้าย', 'Cancel Move') }}
+          {{ tr('ยกเลิก', 'Cancel') }}
         </button>
       </div>
 
       <div
-        v-else-if="editNotice.text"
+        v-if="editNotice.text && !movingEntry"
         :role="editNotice.type === 'error' ? 'alert' : 'status'"
         aria-live="polite"
         class="rounded-2xl border px-4 py-3 text-xs font-medium"
@@ -689,7 +695,7 @@ onMounted(() => {
         <div ref="gridCaptureRef">
           <TimetableGrid
             :days="ctx.days"
-            :periods="ctx.periods"
+            :periods="displayPeriods"
             :slot-map="ctx.slotMap"
             :entries="visibleEntries"
             :view-mode="viewMode"
@@ -703,6 +709,7 @@ onMounted(() => {
             @select-entry="openEntryDetail"
             @start-move="beginMoveEntry"
             @drop-slot="handleDropSlot"
+            @cancel-move="cancelMoveEntry"
           />
         </div>
 

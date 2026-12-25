@@ -5,6 +5,8 @@ import {
   buildEntitySubjectSummary,
   enrichScheduleEntries,
   filterEntriesForEntity,
+  getDisplayPeriods,
+  getFallbackPeriodTime,
 } from './timetableEdit'
 
 function sanitizeSheetName(raw, usedSet) {
@@ -74,16 +76,17 @@ export async function exportTimetableExcel({
   wb.created = new Date()
 
   const usedSheetNames = new Set()
-  const morningPeriods = ctx.periods.filter((p) => p <= 4)
-  const afternoonPeriods = ctx.periods.filter((p) => p >= 5)
-  const totalGridCols = 1 + morningPeriods.length + 1 + afternoonPeriods.length // Day + 4 + Lunch + 4 = 10
+  const displayPeriods = getDisplayPeriods(ctx.periods)
+  const morningPeriods = displayPeriods.filter((p) => p <= 4)
+  const afternoonPeriods = displayPeriods.filter((p) => p >= 5)
+  const totalGridCols = 1 + morningPeriods.length + 1 + afternoonPeriods.length // Day + 4 + Lunch + 8 = 14
 
   const getPeriodTime = (p) => {
     for (const d of ctx.days) {
       const ts = ctx.slotMap.get(`${d}|${p}`)
       if (ts?.time) return ts.time
     }
-    return ''
+    return getFallbackPeriodTime(p)
   }
 
   for (const entityId of entityIds) {
@@ -117,18 +120,12 @@ export async function exportTimetableExcel({
       },
     })
 
-    // Compact balanced column widths (10 cols: Day, P1..P4, Lunch, P5..P8)
+    // Balanced column widths across Day + morning + Lunch + afternoon (12+ periods)
     ws.columns = [
-      { width: 13 },
-      { width: 16 },
-      { width: 16 },
-      { width: 16 },
-      { width: 16 },
-      { width: 6 },
-      { width: 16 },
-      { width: 16 },
-      { width: 16 },
-      { width: 16 },
+      { width: 12 },
+      ...morningPeriods.map(() => ({ width: 13 })),
+      { width: 5.5 },
+      ...afternoonPeriods.map(() => ({ width: 13 })),
     ]
 
     let rowPtr = 1
