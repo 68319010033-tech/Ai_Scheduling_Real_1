@@ -9,11 +9,12 @@ import {
   Circle,
   Download,
   Eye,
+  FileArchive,
   FileJson,
   FileSpreadsheet,
+  FileText,
   Sparkles,
   Trash2,
-  Upload,
   X,
 } from 'lucide-vue-next'
 import SavedLibraryBar from '../components/SavedLibraryBar.vue'
