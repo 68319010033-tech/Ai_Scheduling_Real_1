@@ -33,6 +33,10 @@ const props = defineProps({
     type: Array,
     default: () => [],
   },
+  defaultInstitutionName: {
+    type: String,
+    default: '',
+  },
   defaultTermLabel: {
     type: String,
     default: '',
@@ -105,6 +109,7 @@ const outputFilename = computed(() => {
 
 function open(initialScope = 'group') {
   scopeMode.value = initialScope
+  institutionName.value = props.defaultInstitutionName || ''
   termLabel.value = props.defaultTermLabel
   searchQuery.value = ''
   selectedIds.value = currentItems.value.map((i) => i.id)

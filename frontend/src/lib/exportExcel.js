@@ -2,11 +2,14 @@ import ExcelJS from 'exceljs'
 import { triggerDownloadBlob } from './csv'
 import { buildSchedulingContext } from './diagnostics'
 import {
+  formatOfficialThaiDay,
+  OFFICIAL_SLOT_HEADERS,
+  parseTermAndYear,
+} from './exportBranding'
+import {
   buildEntitySubjectSummary,
   enrichScheduleEntries,
   filterEntriesForEntity,
-  getDisplayPeriods,
-  getFallbackPeriodTime,
 } from './timetableEdit'
 
 function sanitizeSheetName(raw, usedSet) {
@@ -26,22 +29,16 @@ function sanitizeSheetName(raw, usedSet) {
 }
 
 const THIN_BORDER = {
-  top: { style: 'thin', color: { argb: 'FF1E293B' } },
-  left: { style: 'thin', color: { argb: 'FF1E293B' } },
-  bottom: { style: 'thin', color: { argb: 'FF1E293B' } },
-  right: { style: 'thin', color: { argb: 'FF1E293B' } },
+  top: { style: 'thin', color: { argb: 'FF111111' } },
+  left: { style: 'thin', color: { argb: 'FF111111' } },
+  bottom: { style: 'thin', color: { argb: 'FF111111' } },
+  right: { style: 'thin', color: { argb: 'FF111111' } },
 }
 
 const HEADER_FILL = {
   type: 'pattern',
   pattern: 'solid',
-  fgColor: { argb: 'FFE2E8F0' },
-}
-
-const LUNCH_FILL = {
-  type: 'pattern',
-  pattern: 'solid',
-  fgColor: { argb: 'FFFEF3C7' },
+  fgColor: { argb: 'FFF8FAFC' },
 }
 
 const BLOCKED_FILL = {
@@ -50,15 +47,23 @@ const BLOCKED_FILL = {
   fgColor: { argb: 'FFF1F5F9' },
 }
 
+function applyBoxBorder(ws, r1, c1, r2, c2, border = THIN_BORDER) {
+  for (let r = r1; r <= r2; r += 1) {
+    for (let c = c1; c <= c2; c += 1) {
+      ws.getCell(r, c).border = border
+    }
+  }
+}
+
 /**
- * Build and download a styled multi-sheet ExcelJS workbook (1 worksheet per selected entity).
- * Follows CLAUDE-frontend.md + emerald-vue-frontend Module 5:
- * - Actual entity info + Subject summary table (code, name, theory, practice, credits, total periods)
- * - 1-row spacer between summary table and daily 5x8 grid
- * - Preserves leading zeros on codes (explicit string values)
- * - Keeps subject names inside Excel lesson cells
- * - Merges consecutive period spans cleanly with outer borders
- * - Omits unknown institution/semester fields when blank
+ * Official Thai Vocational College (สอศ.) Multi-Sheet ExcelJS Exporter:
+ * - 14 columns total:
+ *   Col 1: วัน/คาบ/เวลา | Col 2: ก่อนคาบแรก | Cols 3..6: คาบ 1..4 | Col 7: คาบ 5 (พัก 12:00-13:00) | Cols 8..14: คาบ 6..12 (13:00-20:00)
+ * - Top section (Rows 1..N):
+ *   - Left (Cols 1..4): College Logo (embedded image) + College Name + Document Title + Term/Group/Advisor/Count metadata
+ *   - Right (Cols 5..14): 2-column side-by-side subject summary (รหัสวิชา, ชื่อวิชา, ท, ป, น, ช × 2 + รวม totals)
+ * - Bottom section:
+ *   - Official 2-row header (1..12 + times) + 5 day rows (3 sub-rows per day or crisp multiline 3-line lesson cells)
  */
 export async function exportTimetableExcel({
   tables,
@@ -66,7 +71,11 @@ export async function exportTimetableExcel({
   scopeMode = 'group', // 'group' | 'teacher' | 'room'
   entityIds = [],
   institutionName = '',
+  logoDataUrl = '',
   termLabel = '',
+  dateRangeNote = '',
+  advisorName = '',
+  homeroomNote = 'โฮมรูม',
   filename = 'vocational-timetables.xlsx',
 }) {
   const ctx = buildSchedulingContext(tables)
@@ -75,38 +84,62 @@ export async function exportTimetableExcel({
   wb.creator = 'Vocational AI Scheduler'
   wb.created = new Date()
 
-  const usedSheetNames = new Set()
-  const displayPeriods = getDisplayPeriods(ctx.periods)
-  const morningPeriods = displayPeriods.filter((p) => p <= 4)
-  const afternoonPeriods = displayPeriods.filter((p) => p >= 5)
-  const totalGridCols = 1 + morningPeriods.length + 1 + afternoonPeriods.length // Day + 4 + Lunch + 8 = 14
-
-  const getPeriodTime = (p) => {
-    for (const d of ctx.days) {
-      const ts = ctx.slotMap.get(`${d}|${p}`)
-      if (ts?.time) return ts.time
+  // Register uploaded College Logo once in workbook if available
+  let logoImageId = null
+  if (logoDataUrl && logoDataUrl.startsWith('data:image/')) {
+    const ext = logoDataUrl.includes('image/jpeg') || logoDataUrl.includes('image/jpg') ? 'jpeg' : 'png'
+    try {
+      logoImageId = wb.addImage({ base64: logoDataUrl, extension: ext })
+    } catch {
+      logoImageId = null
     }
-    return getFallbackPeriodTime(p)
   }
+
+  const usedSheetNames = new Set()
+  const docTitle =
+    scopeMode === 'teacher'
+      ? 'ตารางสอนครูผู้สอน'
+      : scopeMode === 'room'
+        ? 'ตารางการใช้ห้องเรียน / ห้องปฏิบัติการ'
+        : 'ตารางเรียนนักเรียน นักศึกษา'
+
+  const termInfo = parseTermAndYear(termLabel)
 
   for (const entityId of entityIds) {
     const entityEntries = filterEntriesForEntity(tables, enriched, scopeMode, entityId)
     const summaryRows = buildEntitySubjectSummary(entityEntries)
+    const totals = summaryRows.reduce(
+      (acc, r) => ({
+        theory: acc.theory + (Number(r.theory) || 0),
+        practice: acc.practice + (Number(r.practice) || 0),
+        credits: acc.credits + (Number(r.credits) || 0),
+        hours: acc.hours + (Number(r.total_periods) || 0),
+      }),
+      { theory: 0, practice: 0, credits: 0, hours: 0 },
+    )
 
-    let entityTitle = entityId
-    let entitySubtitle = ''
+    let primaryLabel = 'กลุ่มเรียน'
+    let primaryValue = entityId
+    let countLabel = ''
+    let countValue = ''
     if (scopeMode === 'group') {
       const g = ctx.groupMap.get(entityId)
-      entityTitle = g ? `ตารางเรียนกลุ่ม ${g.group_id} — ${g.group_name}` : `กลุ่ม ${entityId}`
-      entitySubtitle = g ? `แผนกวิชา: ${g.department} | ระดับชั้น: ${g.level} | นักศึกษา: ${g.size} คน` : ''
+      primaryLabel = 'กลุ่มเรียน'
+      primaryValue = g ? `${g.group_name || g.group_id}${g.department ? ` (${g.department})` : ''}` : entityId
+      countLabel = 'จำนวน นร.-นศ.'
+      countValue = g?.size ? `${g.size} คน` : ''
     } else if (scopeMode === 'teacher') {
       const t = ctx.teacherMap.get(entityId)
-      entityTitle = t ? `ตารางสอน ${t.teacher_name} (${t.teacher_id})` : `ครู ${entityId}`
-      entitySubtitle = t ? `แผนกวิชา: ${t.department} | เพดาน: ${t.max_periods_per_day} คาบ/วัน, ${t.max_periods_per_week} คาบ/สัปดาห์` : ''
+      primaryLabel = 'ครูผู้สอน'
+      primaryValue = t ? `${t.teacher_name} (${t.teacher_id})` : entityId
+      countLabel = 'แผนกวิชา'
+      countValue = t?.department || ''
     } else if (scopeMode === 'room') {
       const r = ctx.roomMap.get(entityId)
-      entityTitle = r ? `ตารางใช้ห้อง ${r.room_id} — ${r.room_name}` : `ห้อง ${entityId}`
-      entitySubtitle = r ? `ประเภท: ${r.room_type} | ความจุ: ${r.capacity} คน | อาคาร: ${r.building}` : ''
+      primaryLabel = 'ห้องเรียน'
+      primaryValue = r ? `${r.room_name || r.room_id} [${r.room_id}]` : entityId
+      countLabel = 'ความจุ / อาคาร'
+      countValue = r ? `${r.capacity || '-'} คน${r.building ? ` • ${r.building}` : ''}` : ''
     }
 
     const sheetName = sanitizeSheetName(entityId, usedSheetNames)
@@ -120,213 +153,276 @@ export async function exportTimetableExcel({
       },
     })
 
-    // Balanced column widths across Day + morning + Lunch + afternoon (12+ periods)
+    // 14 balanced columns matching the official สอศ. sheet:
+    // Col 1 (Day), Col 2 (Pre-P1), Cols 3..14 (Periods 1..12 where Col 7 = Period 5 Lunch)
     ws.columns = [
-      { width: 12 },
-      ...morningPeriods.map(() => ({ width: 13 })),
-      { width: 5.5 },
-      ...afternoonPeriods.map(() => ({ width: 13 })),
+      { width: 13 }, // 1: วัน/คาบ/เวลา
+      { width: 8 },  // 2: ก่อนคาบแรก
+      { width: 12 }, // 3: คาบ 1
+      { width: 12 }, // 4: คาบ 2
+      { width: 12 }, // 5: คาบ 3
+      { width: 12 }, // 6: คาบ 4
+      { width: 11 }, // 7: คาบ 5 (พัก)
+      { width: 12 }, // 8: คาบ 6
+      { width: 12 }, // 9: คาบ 7
+      { width: 12 }, // 10: คาบ 8
+      { width: 12 }, // 11: คาบ 9
+      { width: 12 }, // 12: คาบ 10
+      { width: 12 }, // 13: คาบ 11
+      { width: 12 }, // 14: คาบ 12
     ]
 
-    let rowPtr = 1
+    // Top Summary Block uses 10 rows minimum (Row 1 = Header, Rows 2..10 = 9 subject rows)
+    const leftRowCount = Math.max(9, Math.ceil((summaryRows.length + 1) / 2))
+    const topBlockEndRow = 1 + leftRowCount
 
-    // Optional Institution / Term header (omit if blank!)
-    const headerLine = [institutionName.trim(), termLabel.trim()].filter(Boolean).join(' • ')
-    if (headerLine) {
-      ws.mergeCells(rowPtr, 1, rowPtr, totalGridCols)
-      const c = ws.getCell(rowPtr, 1)
-      c.value = headerLine
-      c.font = { name: 'Sarabun', size: 13, bold: true, color: { argb: 'FF064E3B' } }
-      c.alignment = { horizontal: 'center', vertical: 'middle' }
-      ws.getRow(rowPtr).height = 24
-      rowPtr += 1
+    // --- Top-Left Branding & Metadata (Cols 1..4) ---
+    if (logoImageId !== null) {
+      ws.addImage(logoImageId, {
+        tl: { col: 0.15, row: 0.2 },
+        ext: { width: 62, height: 62 },
+      })
     }
 
-    // Entity Title Row
-    ws.mergeCells(rowPtr, 1, rowPtr, totalGridCols)
-    const titleCell = ws.getCell(rowPtr, 1)
-    titleCell.value = entityTitle
-    titleCell.font = { name: 'Sarabun', size: 12, bold: true }
+    ws.mergeCells(1, 2, 1, 4)
+    const instCell = ws.getCell(1, 2)
+    instCell.value = institutionName.trim() || docTitle
+    instCell.font = { name: 'Sarabun', size: 13, bold: true }
+    instCell.alignment = { horizontal: 'center', vertical: 'middle' }
+
+    ws.mergeCells(2, 2, 2, 4)
+    const titleCell = ws.getCell(2, 2)
+    titleCell.value = institutionName.trim() ? docTitle : ''
+    titleCell.font = { name: 'Sarabun', size: 11.5, bold: true }
     titleCell.alignment = { horizontal: 'center', vertical: 'middle' }
-    ws.getRow(rowPtr).height = 22
-    rowPtr += 1
 
-    if (entitySubtitle) {
-      ws.mergeCells(rowPtr, 1, rowPtr, totalGridCols)
-      const subCell = ws.getCell(rowPtr, 1)
-      subCell.value = entitySubtitle
-      subCell.font = { name: 'Sarabun', size: 10, color: { argb: 'FF334155' } }
-      subCell.alignment = { horizontal: 'center', vertical: 'middle' }
-      ws.getRow(rowPtr).height = 18
-      rowPtr += 1
-    }
+    ws.mergeCells(3, 2, 3, 4)
+    const dateCell = ws.getCell(3, 2)
+    dateCell.value = dateRangeNote.trim()
+    dateCell.font = { name: 'Sarabun', size: 9.5 }
+    dateCell.alignment = { horizontal: 'center', vertical: 'middle' }
 
-    // Subject Summary Table
-    if (summaryRows.length > 0) {
-      const sumHeaders = [
-        { colStart: 1, colEnd: 2, label: 'รหัสวิชา' },
-        { colStart: 3, colEnd: 5, label: 'ชื่อรายวิชา' },
-        { colStart: 6, colEnd: 6, label: 'ท' },
-        { colStart: 7, colEnd: 7, label: 'ป' },
-        { colStart: 8, colEnd: 8, label: 'น' },
-        { colStart: 9, colEnd: 9, label: 'รวมคาบ' },
-        { colStart: 10, colEnd: 10, label: 'ผู้สอน' },
-      ]
-      for (const sh of sumHeaders) {
-        if (sh.colEnd > sh.colStart) ws.mergeCells(rowPtr, sh.colStart, rowPtr, sh.colEnd)
-        for (let c = sh.colStart; c <= sh.colEnd; c += 1) {
-          const cell = ws.getCell(rowPtr, c)
-          cell.fill = HEADER_FILL
-          cell.border = THIN_BORDER
-        }
-        const first = ws.getCell(rowPtr, sh.colStart)
-        first.value = sh.label
-        first.font = { name: 'Sarabun', size: 10, bold: true }
-        first.alignment = { horizontal: 'center', vertical: 'middle' }
-      }
-      ws.getRow(rowPtr).height = 20
-      rowPtr += 1
+    const metaRows = [
+      termInfo.year
+        ? ['ภาคเรียน', `${termInfo.term}   ปีการศึกษา ${termInfo.year}`]
+        : termInfo.raw
+          ? ['ภาคเรียน', termInfo.raw]
+          : null,
+      [primaryLabel, primaryValue],
+      advisorName.trim() ? ['ครูที่ปรึกษา', advisorName.trim()] : null,
+      countValue ? [countLabel, countValue] : null,
+    ].filter(Boolean)
 
-      for (const sRow of summaryRows) {
-        ws.mergeCells(rowPtr, 1, rowPtr, 2)
-        ws.mergeCells(rowPtr, 3, rowPtr, 5)
+    metaRows.forEach(([k, v], idx) => {
+      const r = 5 + idx
+      const kCell = ws.getCell(r, 1)
+      kCell.value = k
+      kCell.font = { name: 'Sarabun', size: 10, bold: true }
+      kCell.alignment = { horizontal: 'left', vertical: 'middle' }
 
-        const codeCell = ws.getCell(rowPtr, 1)
-        codeCell.value = String(sRow.subject_id) // Preserve leading zeros!
-        codeCell.numFmt = '@'
-        codeCell.alignment = { horizontal: 'center', vertical: 'middle' }
-
-        const nameCell = ws.getCell(rowPtr, 3)
-        nameCell.value = String(sRow.subject_name)
-        nameCell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true }
-
-        ws.getCell(rowPtr, 6).value = Number(sRow.theory)
-        ws.getCell(rowPtr, 7).value = Number(sRow.practice)
-        ws.getCell(rowPtr, 8).value = Number(sRow.credits)
-        ws.getCell(rowPtr, 9).value = Number(sRow.total_periods)
-        ws.getCell(rowPtr, 10).value = String(sRow.teachersText || '')
-
-        for (let c = 1; c <= totalGridCols; c += 1) {
-          const cell = ws.getCell(rowPtr, c)
-          cell.font = { name: 'Sarabun', size: 10 }
-          cell.border = THIN_BORDER
-          if (c >= 6 && c <= 9) cell.alignment = { horizontal: 'center', vertical: 'middle' }
-          if (c === 10) cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true }
-        }
-        ws.getRow(rowPtr).height = 19
-        rowPtr += 1
-      }
-    }
-
-    // 1-row spacer between summary table and daily grid
-    ws.getRow(rowPtr).height = 10
-    rowPtr += 1
-
-    // Timetable Grid Header Row
-    const gridHeaderRow = rowPtr
-    const headers = [
-      'วัน / คาบ',
-      ...morningPeriods.map((p) => `คาบ ${p}\n${getPeriodTime(p)}`),
-      'พัก\n12-13',
-      ...afternoonPeriods.map((p) => `คาบ ${p}\n${getPeriodTime(p)}`),
-    ]
-    headers.forEach((txt, idx) => {
-      const cell = ws.getCell(gridHeaderRow, idx + 1)
-      cell.value = txt
-      cell.font = { name: 'Sarabun', size: 10, bold: true }
-      cell.fill = idx === 5 ? LUNCH_FILL : HEADER_FILL
-      cell.border = THIN_BORDER
-      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }
+      ws.mergeCells(r, 2, r, 4)
+      const vCell = ws.getCell(r, 2)
+      vCell.value = String(v)
+      vCell.font = { name: 'Sarabun', size: 10 }
+      vCell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true }
     })
-    ws.getRow(gridHeaderRow).height = 30
-    rowPtr += 1
 
-    // Daily Rows
-    const firstDayRow = rowPtr
-    for (const day of ctx.days) {
-      const dayEntries = entityEntries.filter((e) => e.day === day)
-      const dayCell = ws.getCell(rowPtr, 1)
-      dayCell.value = day
-      dayCell.font = { name: 'Sarabun', size: 11, bold: true }
-      dayCell.fill = HEADER_FILL
-      dayCell.border = THIN_BORDER
-      dayCell.alignment = { horizontal: 'center', vertical: 'middle' }
-
-      // Initialize all day cells with thin border first
-      for (let c = 2; c <= totalGridCols; c += 1) {
-        const cell = ws.getCell(rowPtr, c)
+    // --- Top-Right 2-Column Subject Summary (Cols 5..9 Left Half | Cols 10..14 Right Half) ---
+    // Each half uses 5 columns: Code (1), Name (2 merged), T/P/C/H compactly mapped:
+    // Left half: Col 5 = รหัสวิชา, Col 6-7 = ชื่อวิชา, Col 8 = ท-ป-น, Col 9 = ช
+    // Right half: Col 10 = รหัสวิชา, Col 11-12 = ชื่อวิชา, Col 13 = ท-ป-น, Col 14 = ช
+    ws.getRow(1).height = 22
+    const writeSummaryHeader = (startCol) => {
+      ws.getCell(1, startCol).value = 'รหัสวิชา'
+      ws.mergeCells(1, startCol + 1, 1, startCol + 2)
+      ws.getCell(1, startCol + 1).value = 'ชื่อวิชา'
+      ws.getCell(1, startCol + 3).value = 'ท-ป-น'
+      ws.getCell(1, startCol + 4).value = 'ช'
+      for (let c = startCol; c <= startCol + 4; c += 1) {
+        const cell = ws.getCell(1, c)
+        cell.font = { name: 'Sarabun', size: 10, bold: true }
+        cell.fill = HEADER_FILL
+        cell.alignment = { horizontal: 'center', vertical: 'middle' }
         cell.border = THIN_BORDER
-        cell.font = { name: 'Sarabun', size: 10 }
-        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }
+      }
+    }
+    writeSummaryHeader(5)
+    writeSummaryHeader(10)
+
+    const leftSubjects = summaryRows.slice(0, leftRowCount)
+    const rightSubjects = summaryRows.slice(leftRowCount)
+
+    for (let i = 0; i < leftRowCount; i += 1) {
+      const r = 2 + i
+      ws.getRow(r).height = 19
+      const isLast = i === leftRowCount - 1
+      const left = leftSubjects[i] || null
+      const right = !isLast ? rightSubjects[i] || null : null
+
+      // Left half
+      ws.mergeCells(r, 6, r, 7)
+      ws.getCell(r, 5).value = left ? String(left.subject_id) : ''
+      ws.getCell(r, 5).alignment = { horizontal: 'center', vertical: 'middle' }
+      ws.getCell(r, 5).font = { name: 'Sarabun', size: 9.5, bold: Boolean(left) }
+
+      ws.getCell(r, 6).value = left ? String(left.subject_name) : ''
+      ws.getCell(r, 6).alignment = { horizontal: 'left', vertical: 'middle' }
+      ws.getCell(r, 6).font = { name: 'Sarabun', size: 9.5 }
+
+      ws.getCell(r, 8).value = left ? `${left.theory}-${left.practice}-${left.credits}` : ''
+      ws.getCell(r, 8).alignment = { horizontal: 'center', vertical: 'middle' }
+      ws.getCell(r, 8).font = { name: 'Sarabun', size: 9.5 }
+
+      ws.getCell(r, 9).value = left ? left.total_periods : ''
+      ws.getCell(r, 9).alignment = { horizontal: 'center', vertical: 'middle' }
+      ws.getCell(r, 9).font = { name: 'Sarabun', size: 9.5 }
+
+      // Right half
+      if (isLast) {
+        ws.mergeCells(r, 10, r, 12)
+        ws.getCell(r, 10).value = 'รวม'
+        ws.getCell(r, 10).alignment = { horizontal: 'center', vertical: 'middle' }
+        ws.getCell(r, 10).font = { name: 'Sarabun', size: 10, bold: true }
+        ws.getCell(r, 10).fill = HEADER_FILL
+
+        ws.getCell(r, 13).value = `${totals.theory}-${totals.practice}-${totals.credits}`
+        ws.getCell(r, 13).alignment = { horizontal: 'center', vertical: 'middle' }
+        ws.getCell(r, 13).font = { name: 'Sarabun', size: 10, bold: true }
+        ws.getCell(r, 13).fill = HEADER_FILL
+
+        ws.getCell(r, 14).value = totals.hours
+        ws.getCell(r, 14).alignment = { horizontal: 'center', vertical: 'middle' }
+        ws.getCell(r, 14).font = { name: 'Sarabun', size: 10, bold: true }
+        ws.getCell(r, 14).fill = HEADER_FILL
+      } else {
+        ws.mergeCells(r, 11, r, 12)
+        ws.getCell(r, 10).value = right ? String(right.subject_id) : ''
+        ws.getCell(r, 10).alignment = { horizontal: 'center', vertical: 'middle' }
+        ws.getCell(r, 10).font = { name: 'Sarabun', size: 9.5, bold: Boolean(right) }
+
+        ws.getCell(r, 11).value = right ? String(right.subject_name) : ''
+        ws.getCell(r, 11).alignment = { horizontal: 'left', vertical: 'middle' }
+        ws.getCell(r, 11).font = { name: 'Sarabun', size: 9.5 }
+
+        ws.getCell(r, 13).value = right ? `${right.theory}-${right.practice}-${right.credits}` : ''
+        ws.getCell(r, 13).alignment = { horizontal: 'center', vertical: 'middle' }
+        ws.getCell(r, 13).font = { name: 'Sarabun', size: 9.5 }
+
+        ws.getCell(r, 14).value = right ? right.total_periods : ''
+        ws.getCell(r, 14).alignment = { horizontal: 'center', vertical: 'middle' }
+        ws.getCell(r, 14).font = { name: 'Sarabun', size: 9.5 }
       }
 
-      let maxLinesInRow = 3
+      applyBoxBorder(ws, r, 5, r, 14)
+    }
 
-      const fillHalfDay = (periodList, colOffset) => {
+    // --- Official 12-Period Grid Header (2 rows: period number + time) ---
+    const hdrRow1 = topBlockEndRow + 1
+    const hdrRow2 = topBlockEndRow + 2
+    ws.getRow(hdrRow1).height = 20
+    ws.getRow(hdrRow2).height = 19
+
+    ws.mergeCells(hdrRow1, 1, hdrRow2, 1)
+    ws.getCell(hdrRow1, 1).value = 'วัน/คาบ/เวลา'
+    ws.mergeCells(hdrRow1, 2, hdrRow2, 2)
+    ws.getCell(hdrRow1, 2).value = 'ก่อนคาบแรก'
+
+    OFFICIAL_SLOT_HEADERS.forEach((slot, idx) => {
+      const col = 3 + idx
+      ws.getCell(hdrRow1, col).value = slot.col
+      ws.getCell(hdrRow2, col).value = slot.time
+    })
+
+    for (let r = hdrRow1; r <= hdrRow2; r += 1) {
+      for (let c = 1; c <= 14; c += 1) {
+        const cell = ws.getCell(r, c)
+        cell.font = { name: 'Sarabun', size: r === hdrRow1 ? 10 : 8.5, bold: true }
+        cell.fill = HEADER_FILL
+        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }
+        cell.border = THIN_BORDER
+      }
+    }
+
+    // --- Daily Timetable Rows (Exact 3-line official lesson format) ---
+    const morningSlots = OFFICIAL_SLOT_HEADERS.filter((s) => !s.isLunch && s.col <= 4)
+    const afternoonSlots = OFFICIAL_SLOT_HEADERS.filter((s) => !s.isLunch && s.col >= 6)
+
+    ctx.days.forEach((day, dIdx) => {
+      const rowNum = hdrRow2 + 1 + dIdx
+      ws.getRow(rowNum).height = 54
+      const dayEntries = entityEntries.filter((e) => e.day === day)
+
+      // Col 1: Day
+      const dayCell = ws.getCell(rowNum, 1)
+      dayCell.value = formatOfficialThaiDay(day)
+      dayCell.font = { name: 'Sarabun', size: 10.5, bold: true }
+      dayCell.alignment = { horizontal: 'center', vertical: 'middle' }
+      dayCell.border = THIN_BORDER
+
+      // Col 2: Pre-P1 (Homeroom on Tuesday)
+      const preCell = ws.getCell(rowNum, 2)
+      const isTuesday = day === 'อังคาร' || day === 'วันอังคาร'
+      preCell.value = isTuesday && homeroomNote.trim() ? homeroomNote.trim() : ''
+      preCell.font = { name: 'Sarabun', size: 9.5 }
+      preCell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }
+      preCell.border = THIN_BORDER
+
+      // Col 7 (Period 5): พัก
+      const lunchCell = ws.getCell(rowNum, 7)
+      lunchCell.value = 'พัก'
+      lunchCell.font = { name: 'Sarabun', size: 10.5, bold: true }
+      lunchCell.alignment = { horizontal: 'center', vertical: 'middle' }
+      lunchCell.border = THIN_BORDER
+
+      const fillSlice = (slice, startCol) => {
         let i = 0
-        while (i < periodList.length) {
-          const p = periodList[i]
-          const colNum = colOffset + i
-          const starting = dayEntries.find((e) => e.start_period === p)
+        while (i < slice.length) {
+          const slot = slice[i]
+          const p = slot.dataPeriod
+          const col = startCol + i
+          const starting = dayEntries.find((e) => Number(e.start_period) === p)
 
           if (starting) {
-            const span = Math.min(starting.length, periodList.length - i)
-            if (span > 1) {
-              ws.mergeCells(rowPtr, colNum, rowPtr, colNum + span - 1)
-            }
-            const detailLine =
-              scopeMode === 'teacher'
-                ? `${starting.group_ids.join(', ')} [${starting.room_id}]`
-                : scopeMode === 'room'
-                  ? `${starting.teacher_name} (${starting.group_ids.join(', ')})`
-                  : `${starting.teacher_name} [${starting.room_id}]`
-            // Keep subject names in Excel lesson cells (CLAUDE-frontend.md)
-            const text = `${starting.subject_id}\n${starting.subject_name}\n${detailLine}`
-            const cell = ws.getCell(rowPtr, colNum)
-            cell.value = text
-            cell.font = { name: 'Sarabun', size: 10, bold: false }
-            cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }
+            const span = Math.min(Number(starting.length) || 1, slice.length - i)
+            const endCol = col + span - 1
+            if (span > 1) ws.mergeCells(rowNum, col, rowNum, endCol)
 
-            // Re-apply outer borders across merged range
-            for (let c = colNum; c < colNum + span; c += 1) {
-              ws.getCell(rowPtr, c).border = THIN_BORDER
-            }
-            const estLines = Math.max(3, Math.ceil((starting.subject_name.length || 12) / (15 * span)) + 2)
-            if (estLines > maxLinesInRow) maxLinesInRow = estLines
+            const line2 =
+              scopeMode === 'teacher'
+                ? `${starting.group_ids.join(', ')}`
+                : `${starting.teacher_name}`
+            const line3 =
+              scopeMode === 'room'
+                ? `[${starting.group_ids.join(', ')}]`
+                : `[${starting.room_id}]`
+
+            const cell = ws.getCell(rowNum, col)
+            cell.value = `${starting.subject_id}\n${line2}\n${line3}`
+            cell.font = { name: 'Sarabun', size: 10 }
+            cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }
+            applyBoxBorder(ws, rowNum, col, rowNum, endCol)
             i += span
             continue
           }
 
           const ts = ctx.slotMap.get(`${day}|${p}`)
+          const cell = ws.getCell(rowNum, col)
           if (ts && !ts.isAvailable) {
-            const cell = ws.getCell(rowPtr, colNum)
             cell.value = ts.note || 'งดสอน'
             cell.fill = BLOCKED_FILL
-            cell.font = { name: 'Sarabun', size: 9, italic: true }
+            cell.font = { name: 'Sarabun', size: 9 }
+          } else {
+            cell.value = ''
           }
+          cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }
+          cell.border = THIN_BORDER
           i += 1
         }
       }
 
-      fillHalfDay(morningPeriods, 2)
-      fillHalfDay(afternoonPeriods, 7)
-
-      ws.getRow(rowPtr).height = Math.max(46, maxLinesInRow * 15)
-      rowPtr += 1
-    }
-
-    // Merge vertical Lunch column (col 6) across all days
-    const lastDayRow = firstDayRow + ctx.days.length - 1
-    ws.mergeCells(firstDayRow, 6, lastDayRow, 6)
-    const lunchCell = ws.getCell(firstDayRow, 6)
-    lunchCell.value = 'พักกลางวัน\n12:00–13:00'
-    lunchCell.font = { name: 'Sarabun', size: 10, bold: true }
-    lunchCell.fill = LUNCH_FILL
-    lunchCell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true, textRotation: 90 }
-    for (let r = firstDayRow; r <= lastDayRow; r += 1) {
-      ws.getCell(r, 6).border = THIN_BORDER
-      ws.getCell(r, 6).fill = LUNCH_FILL
-    }
+      fillSlice(morningSlots, 3)
+      fillSlice(afternoonSlots, 8)
+    })
   }
 
   const buffer = await wb.xlsx.writeBuffer()

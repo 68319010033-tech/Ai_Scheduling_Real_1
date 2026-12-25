@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { ArrowLeft, Download, Loader2, Printer } from 'lucide-vue-next'
 import { buildSchedulingContext } from '../lib/diagnostics'
+import { loadExportBranding } from '../lib/exportBranding'
 import { exportTimetablePdfDirect, renderFormalSheetHtml } from '../lib/exportPdf'
 import { tr } from '../lib/preferences'
 import { enrichScheduleEntries, filterEntriesForEntity } from '../lib/timetableEdit'
@@ -16,7 +17,11 @@ const scopeMode = ref('group')
 const entityIds = ref([])
 const orientation = ref('landscape') // 'landscape' (1/page) | 'portrait' (2/page)
 const institutionName = ref('')
+const logoDataUrl = ref('')
 const termLabel = ref('')
+const dateRangeNote = ref('')
+const advisorName = ref('')
+const homeroomNote = ref('โฮมรูม')
 const downloading = ref(false)
 const progressText = ref('')
 
@@ -42,7 +47,11 @@ function buildSheetHtml(entityId) {
     scopeMode: scopeMode.value,
     entityId,
     institutionName: institutionName.value,
+    logoDataUrl: logoDataUrl.value,
     termLabel: termLabel.value,
+    dateRangeNote: dateRangeNote.value,
+    advisorName: advisorName.value,
+    homeroomNote: homeroomNote.value,
     compact: orientation.value === 'portrait',
   })
 }
@@ -58,7 +67,11 @@ async function handleDownloadPdf() {
       entityIds: entityIds.value,
       orientation: orientation.value,
       institutionName: institutionName.value,
+      logoDataUrl: logoDataUrl.value,
       termLabel: termLabel.value,
+      dateRangeNote: dateRangeNote.value,
+      advisorName: advisorName.value,
+      homeroomNote: homeroomNote.value,
       filename: `timetable-${scopeMode.value}.pdf`,
       onProgress: ({ current, total }) => {
         progressText.value = tr(`กำลังสร้าง PDF หน้า ${current}/${total}...`, `Building PDF page ${current}/${total}...`)
@@ -86,16 +99,26 @@ onMounted(() => {
     saved = null
   }
 
+  const storedBrand = loadExportBranding(dataset.workspaceLabel)
   if (saved?.entityIds?.length) {
     scopeMode.value = saved.scopeMode || 'group'
     entityIds.value = saved.entityIds
     orientation.value = saved.orientation === 'portrait' ? 'portrait' : 'landscape'
-    institutionName.value = saved.institutionName || ''
-    termLabel.value = saved.termLabel ?? dataset.workspaceLabel
+    institutionName.value = saved.institutionName ?? storedBrand.institutionName
+    logoDataUrl.value = saved.logoDataUrl ?? storedBrand.logoDataUrl
+    termLabel.value = saved.termLabel ?? storedBrand.termLabel ?? dataset.workspaceLabel
+    dateRangeNote.value = saved.dateRangeNote ?? storedBrand.dateRangeNote
+    advisorName.value = saved.advisorName ?? storedBrand.advisorName
+    homeroomNote.value = saved.homeroomNote ?? storedBrand.homeroomNote
   } else {
     scopeMode.value = 'group'
     entityIds.value = ctx.value.groups.map((g) => g.group_id)
-    termLabel.value = dataset.workspaceLabel
+    institutionName.value = storedBrand.institutionName
+    logoDataUrl.value = storedBrand.logoDataUrl
+    termLabel.value = storedBrand.termLabel || dataset.workspaceLabel
+    dateRangeNote.value = storedBrand.dateRangeNote
+    advisorName.value = storedBrand.advisorName
+    homeroomNote.value = storedBrand.homeroomNote
   }
 })
 </script>

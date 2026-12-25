@@ -1,9 +1,10 @@
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import {
   AlertTriangle,
   Archive,
+  Building2,
   CheckCircle2,
   Cpu,
   Download,
@@ -11,12 +12,19 @@ import {
   FileJson,
   FileSpreadsheet,
   FileText,
+  ImagePlus,
   Printer,
   Table2,
+  Trash2,
 } from 'lucide-vue-next'
 import ExportScopeModal from '../components/ExportScopeModal.vue'
 import WorkflowHeader from '../components/WorkflowHeader.vue'
 import { buildSchedulingContext } from '../lib/diagnostics'
+import {
+  convertLogoFileToPngDataUrl,
+  loadExportBranding,
+  saveExportBranding,
+} from '../lib/exportBranding'
 import { exportTimetableExcel } from '../lib/exportExcel'
 import {
   downloadCleanedDataZip,
@@ -35,10 +43,45 @@ const dataset = useDatasetStore()
 const schedule = useScheduleStore()
 
 const scopeModalRef = ref(null)
+const logoInputRef = ref(null)
 const modalFormat = ref('excel') // 'excel' | 'pdf'
 const exporting = ref(false)
 const exportProgress = ref('')
 const exportNotice = ref({ type: '', text: '' })
+
+// Persistent College Branding (Logo + Institution Name + Official Header Fields)
+const branding = ref(loadExportBranding(dataset.workspaceLabel))
+
+watch(
+  branding,
+  (val) => {
+    saveExportBranding(val)
+  },
+  { deep: true },
+)
+
+async function handleLogoSelected(event) {
+  const file = event?.target?.files?.[0]
+  if (event?.target) event.target.value = ''
+  if (!file) return
+  try {
+    const dataUrl = await convertLogoFileToPngDataUrl(file)
+    branding.value.logoDataUrl = dataUrl
+    exportNotice.value = {
+      type: 'success',
+      text: tr('อัปโหลดโลโก้วิทยาลัยเรียบร้อยแล้ว จะแสดงอัตโนมัติในไฟล์ Excel และ PDF', 'College logo uploaded. It will appear automatically in Excel and PDF exports.'),
+    }
+  } catch (err) {
+    exportNotice.value = {
+      type: 'error',
+      text: err?.message || tr('ไม่สามารถอัปโหลดไฟล์รูปโลโก้ได้', 'Unable to upload logo image.'),
+    }
+  }
+}
+
+function removeLogo() {
+  branding.value.logoDataUrl = ''
+}
 
 const ctx = computed(() => buildSchedulingContext(dataset.tables))
 const audit = computed(() => schedule.activeSchedule?.audit || null)
@@ -62,7 +105,11 @@ async function handleScopeConfirm(opts) {
         scopeMode: opts.scopeMode,
         entityIds: opts.entityIds,
         institutionName: opts.institutionName,
+        logoDataUrl: branding.value.logoDataUrl,
         termLabel: opts.termLabel,
+        dateRangeNote: branding.value.dateRangeNote,
+        advisorName: branding.value.advisorName,
+        homeroomNote: branding.value.homeroomNote,
         filename: opts.filename,
       })
       exportNotice.value = {
@@ -77,7 +124,11 @@ async function handleScopeConfirm(opts) {
         entityIds: opts.entityIds,
         orientation: opts.orientation,
         institutionName: opts.institutionName,
+        logoDataUrl: branding.value.logoDataUrl,
         termLabel: opts.termLabel,
+        dateRangeNote: branding.value.dateRangeNote,
+        advisorName: branding.value.advisorName,
+        homeroomNote: branding.value.homeroomNote,
         filename: opts.filename,
         onProgress: ({ current, total }) => {
           exportProgress.value = tr(`กำลังเรนเดอร์ PDF หน้า ${current} จาก ${total}...`, `Rendering PDF page ${current} of ${total}...`)
@@ -102,7 +153,16 @@ async function handleScopeConfirm(opts) {
 
 function handleOpenPrintPreview(opts) {
   try {
-    sessionStorage.setItem('vais-print-config', JSON.stringify(opts))
+    sessionStorage.setItem(
+      'vais-print-config',
+      JSON.stringify({
+        ...opts,
+        logoDataUrl: branding.value.logoDataUrl,
+        dateRangeNote: branding.value.dateRangeNote,
+        advisorName: branding.value.advisorName,
+        homeroomNote: branding.value.homeroomNote,
+      }),
+    )
   } catch {
     /* ignore */
   }
@@ -221,6 +281,139 @@ onMounted(() => {
       >
         {{ exportNotice.text }}
       </div>
+
+      <!-- Official Document Header & College Logo Settings -->
+      <section class="card space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-3">
+            <div class="icon-tile">
+              <Building2 class="size-5" />
+            </div>
+            <div>
+              <p class="section-label">{{ tr('หัวกระดาษทางการ (สอศ.)', 'OFFICIAL DOCUMENT BRANDING') }}</p>
+              <h2 class="text-base font-bold">
+                {{ tr('ตั้งค่าโลโก้ ชื่อวิทยาลัย และข้อมูลหัวตารางสำหรับ Excel / PDF', 'College Logo, Institution Name & Official Header') }}
+              </h2>
+            </div>
+          </div>
+          <span class="text-xs text-slate-500">
+            {{ tr('บันทึกอัตโนมัติในเบราว์เซอร์ • รูปแบบตาราง 12 คาบ + สรุปรายวิชา 2 คอลัมน์', 'Auto-saved locally • Official 12-period + 2-column summary layout') }}
+          </span>
+        </div>
+
+        <div class="grid gap-4 lg:grid-cols-[220px_1fr]">
+          <!-- Logo Uploader -->
+          <div class="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-center">
+            <div class="flex size-20 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white p-1.5">
+              <img
+                v-if="branding.logoDataUrl"
+                :src="branding.logoDataUrl"
+                :alt="tr('โลโก้วิทยาลัย', 'College logo')"
+                class="max-h-full max-w-full object-contain"
+              />
+              <ImagePlus v-else class="size-8 text-slate-400" aria-hidden="true" />
+            </div>
+            <input
+              ref="logoInputRef"
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/svg+xml"
+              class="hidden"
+              @change="handleLogoSelected"
+            />
+            <div class="flex flex-wrap justify-center gap-1.5">
+              <button
+                type="button"
+                class="btn-ghost min-h-9 px-3 py-1.5 text-xs"
+                @click="logoInputRef?.click()"
+              >
+                <ImagePlus class="size-3.5" />
+                <span>{{ branding.logoDataUrl ? tr('เปลี่ยนโลโก้', 'Change Logo') : tr('อัปโหลดโลโก้', 'Upload Logo') }}</span>
+              </button>
+              <button
+                v-if="branding.logoDataUrl"
+                type="button"
+                class="btn-ghost min-h-9 px-2.5 py-1.5 text-xs text-red-700 hover:bg-red-50"
+                :aria-label="tr('ลบโลโก้', 'Remove logo')"
+                @click="removeLogo"
+              >
+                <Trash2 class="size-3.5" />
+              </button>
+            </div>
+            <p class="text-[11px] text-slate-500">
+              {{ tr('รองรับ PNG / JPG / WebP', 'Supports PNG / JPG / WebP') }}
+            </p>
+          </div>
+
+          <!-- College Metadata Fields -->
+          <div class="grid gap-3 sm:grid-cols-2 text-xs">
+            <div>
+              <label for="brand-inst" class="mb-1 block font-semibold text-slate-700">
+                {{ tr('ชื่อวิทยาลัย / สถานศึกษา', 'College / Institution Name') }}
+              </label>
+              <input
+                id="brand-inst"
+                v-model="branding.institutionName"
+                type="text"
+                :placeholder="tr('เช่น วิทยาลัยเทคนิคเลย', 'e.g. Loei Technical College')"
+                class="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
+              />
+            </div>
+
+            <div>
+              <label for="brand-term" class="mb-1 block font-semibold text-slate-700">
+                {{ tr('ภาคเรียน / ปีการศึกษา', 'Term / Academic Year') }}
+              </label>
+              <input
+                id="brand-term"
+                v-model="branding.termLabel"
+                type="text"
+                :placeholder="tr('เช่น ภาคเรียนที่ 1 ปีการศึกษา 2569', 'e.g. Term 1 / 2569')"
+                class="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
+              />
+            </div>
+
+            <div>
+              <label for="brand-date" class="mb-1 block font-semibold text-slate-700">
+                {{ tr('ข้อความตารางที่ / ช่วงวันที่ (ไม่บังคับ)', 'Schedule No. / Date Range (Optional)') }}
+              </label>
+              <input
+                id="brand-date"
+                v-model="branding.dateRangeNote"
+                type="text"
+                :placeholder="tr('เช่น ตารางที่ 1 วันที่ 20/10/2568 - 27/02/2569', 'e.g. Schedule 1: 20/10/2568 - 27/02/2569')"
+                class="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
+              />
+            </div>
+
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label for="brand-advisor" class="mb-1 block font-semibold text-slate-700">
+                  {{ tr('ครูที่ปรึกษา (ไม่บังคับ)', 'Advisor (Optional)') }}
+                </label>
+                <input
+                  id="brand-advisor"
+                  v-model="branding.advisorName"
+                  type="text"
+                  :placeholder="tr('เว้นว่างได้', 'Optional')"
+                  class="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label for="brand-homeroom" class="mb-1 block font-semibold text-slate-700">
+                  {{ tr('ก่อนคาบแรก (อังคาร)', 'Pre-P1 (Tue)') }}
+                </label>
+                <input
+                  id="brand-homeroom"
+                  v-model="branding.homeroomNote"
+                  type="text"
+                  :placeholder="tr('โฮมรูม', 'Homeroom')"
+                  class="min-h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <!-- Export Deliverable Cards -->
       <section class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -384,7 +577,8 @@ onMounted(() => {
       :groups="ctx.groups"
       :teachers="ctx.teachers"
       :rooms="ctx.rooms"
-      :default-term-label="dataset.workspaceLabel"
+      :default-institution-name="branding.institutionName"
+      :default-term-label="branding.termLabel || dataset.workspaceLabel"
       :busy="exporting"
       :progress-text="exportProgress"
       @confirm="handleScopeConfirm"
