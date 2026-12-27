@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Database,
   Download,
   FileUp,
   LayoutDashboard,
@@ -206,6 +207,12 @@ const workflowItems = computed(() => [
     label: tr('ส่งออกเอกสาร', 'Export'),
     icon: Download,
     indicator: exportIndicator.value,
+  },
+  {
+    to: '/summary',
+    label: tr('สรุปและจัดการข้อมูล', 'Data & summary'),
+    icon: Database,
+    indicator: null,
   },
 ])
 

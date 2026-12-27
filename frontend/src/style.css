@@ -57,11 +57,39 @@ input[type="password"]::-ms-clear {
 }
 
 .btn {
-  @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-primary-700 px-4 py-2.5 font-semibold text-white hover:bg-primary-800 disabled:cursor-not-allowed disabled:opacity-45;
+  @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-transparent bg-primary-700 px-4 py-2.5 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-45;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+}
+
+.btn:hover:not(:disabled) {
+  background-color: #059669;
+  border-color: #10b981;
+  box-shadow: 0 6px 16px rgba(5, 150, 105, 0.28);
+  transform: translateY(-1px);
+}
+
+.btn:active:not(:disabled) {
+  background-color: #065f46;
+  box-shadow: 0 2px 6px rgba(6, 95, 70, 0.24);
+  transform: translateY(0);
 }
 
 .btn-ghost {
-  @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40;
+  @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 font-semibold text-slate-700 disabled:cursor-not-allowed disabled:opacity-40;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background-color: #ecfdf5;
+  border-color: #059669;
+  color: #065f46;
+  box-shadow: 0 4px 12px rgba(5, 150, 105, 0.15);
+  transform: translateY(-1px);
+}
+
+.btn-ghost:active:not(:disabled) {
+  background-color: #d1fae5;
+  transform: translateY(0);
 }
 
 /* Shared workspace primitives */
@@ -81,7 +109,18 @@ input[type="password"]::-ms-clear {
 
 .workspace .btn,
 .workspace .btn-ghost {
-  @apply min-h-11 rounded-xl text-sm transition-colors;
+  @apply min-h-11 rounded-xl text-sm;
+}
+
+.workspace button:not(:disabled):not(.btn):not(.btn-ghost) {
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+}
+
+.workspace button.border-red-200:hover:not(:disabled) {
+  background-color: #fee2e2;
+  border-color: #ef4444;
+  color: #b91c1c;
+  box-shadow: 0 4px 12px rgba(239, 68, 68, 0.18);
 }
 
 .workspace input:not([type="checkbox"]):not([type="file"]),
@@ -185,8 +224,13 @@ input[type="password"]::-ms-clear {
   background-color: #233833;
 }
 
-:root[data-theme="dark"] .hover\:bg-primary-50:hover {
-  background-color: rgba(16, 185, 129, 0.16);
+:root[data-theme="dark"] .hover\:bg-primary-50:hover,
+:root[data-theme="dark"] .hover\:bg-emerald-50:hover {
+  background-color: rgba(16, 185, 129, 0.2);
+}
+
+:root[data-theme="dark"] .hover\:text-primary-800:hover {
+  color: #a7f3d0;
 }
 
 :root[data-theme="dark"] .border-slate-100,
@@ -289,22 +333,49 @@ input[type="password"]::-ms-clear {
 }
 
 :root[data-theme="dark"] .btn {
-  background-color: #047857;
+  background-color: #059669;
+  border-color: #10b981;
   color: #ffffff;
 }
 
 :root[data-theme="dark"] .btn:hover:not(:disabled) {
-  background-color: #065f46;
+  background-color: #10b981;
+  border-color: #6ee7b7;
+  color: #032219;
+  box-shadow: 0 6px 20px rgba(16, 185, 129, 0.36);
+  transform: translateY(-1px);
+}
+
+:root[data-theme="dark"] .btn:active:not(:disabled) {
+  background-color: #047857;
+  color: #ffffff;
+  transform: translateY(0);
 }
 
 :root[data-theme="dark"] .btn-ghost {
   background-color: #182724;
-  border-color: #334d46;
+  border-color: #36544c;
   color: #e2e8f0;
 }
 
 :root[data-theme="dark"] .btn-ghost:hover:not(:disabled) {
-  background-color: #213631;
+  background-color: #0d3a2d;
+  border-color: #34d399;
+  color: #ecfdf5;
+  box-shadow: 0 4px 16px rgba(52, 211, 153, 0.24);
+  transform: translateY(-1px);
+}
+
+:root[data-theme="dark"] .btn-ghost:active:not(:disabled) {
+  background-color: #08281f;
+  transform: translateY(0);
+}
+
+:root[data-theme="dark"] .workspace button.border-red-200:hover:not(:disabled) {
+  background-color: rgba(239, 68, 68, 0.24);
+  border-color: #f87171;
+  color: #fecaca;
+  box-shadow: 0 4px 14px rgba(248, 113, 113, 0.25);
 }
 
 :root[data-theme="dark"] .hero-primary-btn {

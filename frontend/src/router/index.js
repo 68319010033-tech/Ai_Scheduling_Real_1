@@ -63,6 +63,11 @@ const router = createRouter({
       component: () => import('../views/ExportView.vue'),
     },
     {
+      path: '/summary',
+      name: 'summary',
+      component: () => import('../views/SummaryView.vue'),
+    },
+    {
       path: '/print',
       name: 'print',
       component: () => import('../views/PrintView.vue'),

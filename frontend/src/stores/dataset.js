@@ -803,6 +803,42 @@ export const useDatasetStore = defineStore('dataset', () => {
     return true
   }
 
+  function addRow(tableKey, rowValues = {}, actor = 'manual') {
+    const schema = TABLE_SCHEMA_MAP[tableKey]
+    const table = tables.value[tableKey]
+    if (!table || !schema) return false
+    const headers = table.headers?.length ? table.headers : [...schema.columns]
+    if (!table.headers?.length) table.headers = [...headers]
+    const newRow = {}
+    for (const col of headers) {
+      newRow[col] = rowValues[col] !== undefined && rowValues[col] !== null ? String(rowValues[col]) : ''
+    }
+    const rowIndex = table.rows.length
+    table.rows.push(newRow)
+    if (!table.loaded) {
+      table.loaded = true
+      table.sourceName = table.sourceName || 'manual-entry'
+    }
+    undoStack.value.push({
+      type: 'addRow',
+      tableKey,
+      rowIndex,
+    })
+    cleansingLog.value.unshift({
+      timestamp: new Date().toISOString(),
+      table: tableKey,
+      sourceFile: table.sourceName || tableKey,
+      row: rowIndex + 2,
+      column: '(เพิ่มแถว)',
+      previousValue: '',
+      newValue: JSON.stringify(newRow),
+      actor,
+    })
+    markUnchecked()
+    persistActive()
+    return true
+  }
+
   function deleteRow(tableKey, rowIndex, actor = 'manual') {
     const table = tables.value[tableKey]
     if (!table || !table.rows[rowIndex]) return false
@@ -845,6 +881,12 @@ export const useDatasetStore = defineStore('dataset', () => {
       const table = tables.value[op.tableKey]
       if (table?.rows[op.rowIndex]) {
         table.rows[op.rowIndex][op.column] = op.oldValue
+      }
+      cleansingLog.value.shift()
+    } else if (op.type === 'addRow') {
+      const table = tables.value[op.tableKey]
+      if (table?.rows[op.rowIndex]) {
+        table.rows.splice(op.rowIndex, 1)
       }
       cleansingLog.value.shift()
     } else if (op.type === 'deleteRow') {
@@ -916,6 +958,7 @@ export const useDatasetStore = defineStore('dataset', () => {
     buildInputBackupPayload,
     restoreInputBackupFile,
     updateCell,
+    addRow,
     deleteRow,
     pushBatchUndoSnapshot,
     undoLastChange,

@@ -1450,20 +1450,27 @@ onMounted(() => {
 .gen-page .gen-hero-cta {
   background-color: #ffffff;
   color: #064e3b;
+  transition: background-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
 }
 
 .gen-page .gen-hero-cta:hover {
-  background-color: #ecfdf5;
+  background-color: #d1fae5;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22);
+  transform: translateY(-1px);
 }
 
 .gen-page .gen-hero-secondary {
   background-color: #064e3b;
   border: 1px solid #10b981;
   color: #ecfdf5;
+  transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
 }
 
 .gen-page .gen-hero-secondary:hover {
-  background-color: #053e2f;
+  background-color: #059669;
+  border-color: #6ee7b7;
+  box-shadow: 0 6px 16px rgba(16, 185, 129, 0.28);
+  transform: translateY(-1px);
 }
 
 .gen-page .gen-pill-ok {
@@ -1508,6 +1515,8 @@ onMounted(() => {
 
 :root[data-theme="dark"] .gen-page .gen-hero-cta:hover {
   background-color: #34d399;
+  box-shadow: 0 8px 22px rgba(52, 211, 153, 0.42);
+  transform: translateY(-1px);
 }
 
 :root[data-theme="dark"] .gen-page .gen-hero-secondary {
@@ -1517,7 +1526,10 @@ onMounted(() => {
 }
 
 :root[data-theme="dark"] .gen-page .gen-hero-secondary:hover {
-  background-color: #0f3d30;
+  background-color: #104939;
+  border-color: #34d399;
+  box-shadow: 0 6px 16px rgba(52, 211, 153, 0.25);
+  transform: translateY(-1px);
 }
 
 :root[data-theme="dark"] .gen-page .gen-pill-ok {
