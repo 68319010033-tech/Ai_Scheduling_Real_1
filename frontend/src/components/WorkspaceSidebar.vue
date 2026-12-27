@@ -8,8 +8,6 @@ import {
   CalendarPlus,
   Check,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   Database,
   Download,
   FileUp,
@@ -35,21 +33,19 @@ const props = defineProps({
   },
 })
 
-const emit = defineEmits(['toggle-collapse', 'close-mobile', 'request-logout', 'navigate'])
+const emit = defineEmits(['close-mobile', 'request-logout', 'navigate', 'account-menu-change'])
 
 const route = useRoute()
 const auth = useAuth()
 const dataset = useDatasetStore()
 const schedule = useScheduleStore()
 
-const toggleBtnRef = ref(null)
 const closeBtnRef = ref(null)
 const accountTriggerRef = ref(null)
 const accountMenuRef = ref(null)
 const logoutItemRef = ref(null)
 
 const accountMenuOpen = ref(false)
-const tooltip = ref(null) // { text, top }
 
 const isCompact = computed(() => !props.mobile && props.collapsed)
 
@@ -169,7 +165,7 @@ const exportIndicator = computed(() => {
   return null
 })
 
-// Single shared navigation definition for desktop & mobile (Section 3 — no step-number prefixes)
+// Single shared navigation definition for desktop & mobile (exact approved order preserved)
 const topNavItem = computed(() => ({
   to: '/',
   label: tr('ภาพรวม', 'Overview'),
@@ -230,13 +226,6 @@ function getLinkAriaLabel(item) {
   return item.label
 }
 
-function getTooltipText(item) {
-  if (item.indicator?.srText && item.indicator.kind !== 'none') {
-    return `${item.label} · ${item.indicator.srText}`
-  }
-  return item.label
-}
-
 // Polite live announcement only on meaningful validation/schedule status changes
 const politeAnnouncement = ref('')
 watch(
@@ -293,32 +282,7 @@ const accountInitials = computed(() => {
   return source.slice(0, 2).toUpperCase()
 })
 
-// Collapsed-rail fixed tooltip positioning (avoids clipping on vertically scrollable rails)
-function showTooltip(event, text) {
-  if (!isCompact.value) return
-  const target = event?.currentTarget
-  if (!target?.getBoundingClientRect) return
-  const rect = target.getBoundingClientRect()
-  tooltip.value = {
-    text,
-    top: Math.round(rect.top + rect.height / 2),
-  }
-}
-
-function hideTooltip() {
-  tooltip.value = null
-}
-
-function handleToggleClick() {
-  hideTooltip()
-  accountMenuOpen.value = false
-  emit('toggle-collapse')
-  // Preserve focus explicitly on the toggle button (Section 4)
-  nextTick(() => toggleBtnRef.value?.focus())
-}
-
 function toggleAccountMenu() {
-  hideTooltip()
   accountMenuOpen.value = !accountMenuOpen.value
   if (accountMenuOpen.value) {
     nextTick(() => logoutItemRef.value?.focus())
@@ -340,7 +304,6 @@ function handleTriggerLogout() {
 }
 
 function handleNavClick(path) {
-  hideTooltip()
   accountMenuOpen.value = false
   emit('navigate', path)
 }
@@ -354,33 +317,23 @@ function handleGlobalPointerDown(event) {
   accountMenuOpen.value = false
 }
 
-function handleGlobalKeydown(event) {
-  if (event.key === 'Escape' && accountMenuOpen.value) {
-    event.stopPropagation()
-    closeAccountMenu(true)
-  }
-}
+watch(accountMenuOpen, (open) => {
+  emit('account-menu-change', open)
+})
 
 watch(
   () => route.fullPath,
   () => {
     accountMenuOpen.value = false
-    hideTooltip()
   },
 )
 
-watch(isCompact, (compact) => {
-  if (!compact) hideTooltip()
-})
-
 onMounted(() => {
   document.addEventListener('pointerdown', handleGlobalPointerDown)
-  window.addEventListener('keydown', handleGlobalKeydown, true)
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', handleGlobalPointerDown)
-  window.removeEventListener('keydown', handleGlobalKeydown, true)
 })
 
 defineExpose({
@@ -392,50 +345,34 @@ defineExpose({
 </script>
 
 <template>
-  <div class="ws-rail flex h-full flex-col select-none">
-    <!-- Top Brand & Explicit Collapse Toggle (Desktop 64px header) / Close Button (Mobile) -->
+  <div
+    class="ws-rail flex h-full flex-col select-none"
+    :class="isCompact ? 'ws-state-compact' : 'ws-state-expanded'"
+  >
+    <!-- Top Brand Header (64px) — Brand mark stays pinned at x=18px in both collapsed & expanded states -->
     <div
-      class="ws-rail-header flex h-16 shrink-0 items-center"
-      :class="isCompact ? 'justify-center px-2' : 'justify-between gap-2 px-3'"
+      class="ws-rail-header flex h-16 shrink-0 items-center px-[11px]"
+      :class="mobile ? 'justify-between gap-2' : 'justify-start'"
     >
-      <RouterLink v-if="!isCompact" v-slot="{ href, navigate }" custom to="/">
+      <RouterLink v-slot="{ href, navigate }" custom to="/">
         <a
           :href="href"
-          class="ws-brand-link flex min-w-0 items-center gap-2.5 rounded-lg px-1.5 py-1.5"
+          class="ws-brand-link flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden rounded-lg px-[7px] py-1.5"
           :aria-label="tr('หน้าภาพรวม ระบบจัดตารางสอนอาชีวศึกษา', 'Overview — Vocational Timetable Scheduler')"
           @click="(e) => { navigate(e); handleNavClick('/') }"
         >
           <span class="ws-brand-mark flex size-8 shrink-0 items-center justify-center rounded-lg" aria-hidden="true">
             <CalendarDays class="size-[18px]" />
           </span>
-          <span class="truncate text-[14px] font-semibold tracking-tight text-[#E1F0EB]">
+          <span class="ws-reveal truncate whitespace-nowrap text-[14px] font-semibold tracking-tight text-[#E1F0EB]">
             {{ tr('จัดตารางสอน AI', 'AI Scheduler') }}
           </span>
         </a>
       </RouterLink>
 
-      <!-- Persistent Desktop Collapse/Expand Toggle (never unmounts so focus stays on toggle) -->
+      <!-- Mobile Drawer Close Button (44px touch target — mobile only) -->
       <button
-        v-if="!mobile"
-        ref="toggleBtnRef"
-        type="button"
-        class="ws-icon-btn inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-[9px]"
-        :aria-expanded="!collapsed"
-        :aria-label="collapsed ? tr('ขยายเมนู', 'Expand menu') : tr('ย่อเมนู', 'Collapse menu')"
-        :title="collapsed ? tr('ขยายเมนู', 'Expand menu') : tr('ย่อเมนู', 'Collapse menu')"
-        @click="handleToggleClick"
-        @mouseenter="showTooltip($event, collapsed ? tr('ขยายเมนู', 'Expand menu') : tr('ย่อเมนู', 'Collapse menu'))"
-        @mouseleave="hideTooltip"
-        @focus="showTooltip($event, collapsed ? tr('ขยายเมนู', 'Expand menu') : tr('ย่อเมนู', 'Collapse menu'))"
-        @blur="hideTooltip"
-      >
-        <ChevronRight v-if="collapsed" class="size-[19px]" aria-hidden="true" />
-        <ChevronLeft v-else class="size-[19px]" aria-hidden="true" />
-      </button>
-
-      <!-- Mobile Drawer Close Button (44px touch target) -->
-      <button
-        v-else
+        v-if="mobile"
         ref="closeBtnRef"
         type="button"
         class="ws-icon-btn inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-[9px]"
@@ -446,9 +383,9 @@ defineExpose({
       </button>
     </div>
 
-    <!-- Scrollable Navigation Area -->
+    <!-- Scrollable Navigation Area (Icons stay fixed at identical X & Y coordinates) -->
     <nav
-      class="ws-nav flex-1 overflow-y-auto px-[11px] py-2"
+      class="ws-nav flex-1 overflow-x-hidden overflow-y-auto px-[11px] py-2"
       :aria-label="tr('เมนูหลัก', 'Main navigation')"
     >
       <!-- Top: Overview -->
@@ -457,116 +394,95 @@ defineExpose({
           <RouterLink
             :to="topNavItem.to"
             class="ws-nav-item"
-            :class="{
-              'ws-nav-active': isRouteCurrent(topNavItem.to),
-              'ws-nav-compact': isCompact,
-            }"
+            :class="{ 'ws-nav-active': isRouteCurrent(topNavItem.to) }"
             :aria-current="isRouteCurrent(topNavItem.to) ? 'page' : undefined"
             :aria-label="getLinkAriaLabel(topNavItem)"
             @click="handleNavClick(topNavItem.to)"
-            @mouseenter="showTooltip($event, getTooltipText(topNavItem))"
-            @mouseleave="hideTooltip"
-            @focus="showTooltip($event, getTooltipText(topNavItem))"
-            @blur="hideTooltip"
           >
             <component :is="topNavItem.icon" class="ws-nav-icon size-[19px] shrink-0" aria-hidden="true" />
-            <span v-if="!isCompact" class="ws-nav-label truncate">{{ topNavItem.label }}</span>
+            <span class="ws-nav-label ws-reveal min-w-0 flex-1 truncate whitespace-nowrap">{{ topNavItem.label }}</span>
           </RouterLink>
         </li>
       </ul>
 
-      <!-- Workflow Group Heading -->
+      <!-- Workflow Group Heading / Collapsed Divider (fixed 26px height prevents any vertical shift) -->
       <div class="mt-4">
-        <p
-          v-if="!isCompact"
-          class="ws-group-heading px-2.5 pb-1.5 text-[12px] font-medium tracking-wide"
-        >
-          {{ tr('ขั้นตอนการจัดตาราง', 'Scheduling') }}
-        </p>
-        <div v-else class="ws-divider mx-2 my-2" aria-hidden="true" />
+        <div class="ws-group-header relative mb-1 flex h-[26px] items-center overflow-hidden px-2.5">
+          <p class="ws-group-heading ws-reveal truncate whitespace-nowrap text-[12px] font-medium tracking-wide">
+            {{ tr('ขั้นตอนการจัดตาราง', 'Scheduling') }}
+          </p>
+          <span class="ws-divider ws-divider-compact" aria-hidden="true" />
+        </div>
 
         <ul class="space-y-1">
           <li v-for="item in workflowItems" :key="item.to">
             <RouterLink
               :to="item.to"
               class="ws-nav-item"
-              :class="{
-                'ws-nav-active': isRouteCurrent(item.to),
-                'ws-nav-compact': isCompact,
-              }"
+              :class="{ 'ws-nav-active': isRouteCurrent(item.to) }"
               :aria-current="isRouteCurrent(item.to) ? 'page' : undefined"
               :aria-label="getLinkAriaLabel(item)"
               @click="handleNavClick(item.to)"
-              @mouseenter="showTooltip($event, getTooltipText(item))"
-              @mouseleave="hideTooltip"
-              @focus="showTooltip($event, getTooltipText(item))"
-              @blur="hideTooltip"
             >
               <component :is="item.icon" class="ws-nav-icon size-[19px] shrink-0" aria-hidden="true" />
-              <span v-if="!isCompact" class="ws-nav-label min-w-0 flex-1 truncate">{{ item.label }}</span>
+              <span class="ws-nav-label ws-reveal min-w-0 flex-1 truncate whitespace-nowrap">{{ item.label }}</span>
 
-              <!-- Expanded Status Indicators -->
-              <template v-if="!isCompact && item.indicator">
+              <!-- Expanded Status Indicators (fade in smoothly with labels) -->
+              <span v-if="item.indicator" class="ws-reveal inline-flex shrink-0 items-center" aria-hidden="true">
                 <span
                   v-if="item.indicator.kind === 'issues'"
-                  class="ws-badge-amber shrink-0 tabular-nums"
-                  aria-hidden="true"
+                  class="ws-badge-amber tabular-nums"
                 >
                   {{ item.indicator.text }}
                 </span>
                 <span
                   v-else-if="item.indicator.kind === 'progress'"
-                  class="ws-badge-progress shrink-0 tabular-nums"
-                  aria-hidden="true"
+                  class="ws-badge-progress tabular-nums"
                 >
                   {{ item.indicator.text }}
                 </span>
                 <Check
                   v-else-if="item.indicator.kind === 'check'"
-                  class="ws-check-icon size-4 shrink-0 stroke-[2.5]"
-                  aria-hidden="true"
+                  class="ws-check-icon size-4 stroke-[2.5]"
                 />
                 <Loader2
                   v-else-if="item.indicator.kind === 'running'"
-                  class="size-4 shrink-0 animate-spin opacity-90"
-                  aria-hidden="true"
+                  class="size-4 animate-spin opacity-90"
                 />
                 <AlertTriangle
                   v-else-if="item.indicator.kind === 'warn'"
-                  class="ws-warn-icon size-4 shrink-0"
-                  aria-hidden="true"
+                  class="ws-warn-icon size-4"
                 />
                 <span
                   v-else-if="item.indicator.kind === 'stale'"
-                  class="ws-stale-dot shrink-0"
-                  aria-hidden="true"
+                  class="ws-stale-dot"
                 />
-              </template>
+              </span>
 
-              <!-- Collapsed Rail Compact Indicators (preserves issue count & key status) -->
-              <template v-if="isCompact && item.indicator">
+              <!-- Collapsed Rail Compact Indicators (fade out smoothly when expanded) -->
+              <template v-if="item.indicator">
                 <span
                   v-if="item.indicator.kind === 'issues'"
-                  class="ws-compact-amber tabular-nums"
+                  class="ws-compact-indicator ws-compact-amber tabular-nums"
                   aria-hidden="true"
                 >
                   {{ item.indicator.text }}
                 </span>
                 <span
                   v-else-if="item.indicator.kind === 'check'"
-                  class="ws-compact-check"
+                  class="ws-compact-indicator ws-compact-check"
                   aria-hidden="true"
                 >
                   <Check class="size-2.5 stroke-[3]" />
                 </span>
                 <span
                   v-else-if="item.indicator.kind === 'running'"
-                  class="ws-compact-dot ws-compact-dot-running"
+                  class="ws-compact-indicator ws-compact-dot ws-compact-dot-running"
                   aria-hidden="true"
                 />
                 <span
                   v-else-if="item.indicator.kind === 'warn' || item.indicator.kind === 'stale'"
-                  class="ws-compact-dot ws-compact-dot-amber"
+                  class="ws-compact-indicator ws-compact-dot ws-compact-dot-amber"
                   aria-hidden="true"
                 />
               </template>
@@ -583,35 +499,27 @@ defineExpose({
           <RouterLink
             :to="guideNavItem.to"
             class="ws-nav-item"
-            :class="{
-              'ws-nav-active': isRouteCurrent(guideNavItem.to),
-              'ws-nav-compact': isCompact,
-            }"
+            :class="{ 'ws-nav-active': isRouteCurrent(guideNavItem.to) }"
             :aria-current="isRouteCurrent(guideNavItem.to) ? 'page' : undefined"
             :aria-label="getLinkAriaLabel(guideNavItem)"
             @click="handleNavClick(guideNavItem.to)"
-            @mouseenter="showTooltip($event, getTooltipText(guideNavItem))"
-            @mouseleave="hideTooltip"
-            @focus="showTooltip($event, getTooltipText(guideNavItem))"
-            @blur="hideTooltip"
           >
             <component :is="guideNavItem.icon" class="ws-nav-icon size-[19px] shrink-0" aria-hidden="true" />
-            <span v-if="!isCompact" class="ws-nav-label truncate">{{ guideNavItem.label }}</span>
+            <span class="ws-nav-label ws-reveal min-w-0 flex-1 truncate whitespace-nowrap">{{ guideNavItem.label }}</span>
           </RouterLink>
         </li>
       </ul>
 
       <div class="ws-divider my-2.5" role="separator" />
 
-      <!-- Account Trigger & Menu -->
+      <!-- Account Trigger & Dropdown Menu (Avatar stays pinned at x=18px in both states) -->
       <div class="relative">
         <div
           v-if="accountMenuOpen"
           ref="accountMenuRef"
           role="menu"
           :aria-label="tr('เมนูบัญชีผู้ใช้', 'Account menu')"
-          class="ws-account-menu"
-          :class="isCompact ? 'ws-account-menu-rail' : 'ws-account-menu-inline'"
+          class="ws-account-menu ws-account-menu-inline"
         >
           <div class="border-b border-white/15 px-3 py-2.5">
             <p class="truncate text-xs font-semibold text-[#E1F0EB]">{{ accountDisplayName }}</p>
@@ -635,27 +543,21 @@ defineExpose({
           ref="accountTriggerRef"
           type="button"
           class="ws-account-trigger"
-          :class="{ 'ws-account-trigger-compact': isCompact }"
           aria-haspopup="menu"
           :aria-expanded="accountMenuOpen"
           :aria-label="tr(`บัญชีผู้ใช้: ${accountDisplayName}`, `Account: ${accountDisplayName}`)"
           @click="toggleAccountMenu"
-          @mouseenter="showTooltip($event, accountDisplayName)"
-          @mouseleave="hideTooltip"
-          @focus="showTooltip($event, accountDisplayName)"
-          @blur="hideTooltip"
         >
           <span class="ws-avatar flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-bold" aria-hidden="true">
             {{ accountInitials }}
           </span>
-          <span v-if="!isCompact" class="min-w-0 flex-1 text-left">
-            <span class="block truncate text-[14px] font-medium text-[#E1F0EB]">
+          <span class="ws-reveal min-w-0 flex-1 overflow-hidden text-left">
+            <span class="block truncate whitespace-nowrap text-[14px] font-medium text-[#E1F0EB]">
               {{ accountDisplayName }}
             </span>
           </span>
           <ChevronDown
-            v-if="!isCompact"
-            class="size-4 shrink-0 text-[#BAD9CD] transition-transform duration-150"
+            class="ws-reveal size-4 shrink-0 text-[#BAD9CD] transition-transform duration-150"
             :class="{ 'rotate-180': accountMenuOpen }"
             aria-hidden="true"
           />
@@ -666,16 +568,6 @@ defineExpose({
     <!-- Polite Status Announcements (SR only) -->
     <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
       {{ politeAnnouncement }}
-    </div>
-
-    <!-- Fixed Tooltip for Collapsed Rail (never clipped by nav scroll container) -->
-    <div
-      v-if="isCompact && tooltip"
-      role="tooltip"
-      class="ws-rail-tooltip"
-      :style="{ top: `${tooltip.top}px` }"
-    >
-      {{ tooltip.text }}
     </div>
   </div>
 </template>
@@ -690,6 +582,52 @@ defineExpose({
 :root[data-theme="dark"] .ws-rail {
   background-color: #0b372f;
   color: #e1f0eb;
+}
+
+/* Smooth label & status reveal transitions (text fades cleanly without layout shift) */
+.ws-rail .ws-reveal {
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    opacity 120ms ease 55ms,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1) 45ms;
+}
+
+.ws-rail.ws-state-compact .ws-reveal {
+  opacity: 0;
+  transform: translateX(-6px);
+  pointer-events: none;
+  transition:
+    opacity 100ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Collapsed divider inside fixed-height group header */
+.ws-rail .ws-divider-compact {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.ws-rail.ws-state-compact .ws-divider-compact {
+  opacity: 1;
+}
+
+/* Compact corner badges cross-fade cleanly on rail collapse/expand */
+.ws-rail .ws-compact-indicator {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 100ms ease;
+}
+
+.ws-rail.ws-state-compact .ws-compact-indicator {
+  opacity: 1;
+  transition: opacity 120ms ease 60ms;
 }
 
 .ws-rail .ws-brand-mark {
@@ -729,13 +667,18 @@ defineExpose({
   background-color: rgba(225, 240, 235, 0.16);
 }
 
+/* Stationary icon alignment:
+   11px nav padding + 13.5px item padding = 24.5px icon left edge -> center at 34px (= 68px / 2) */
 .ws-rail .ws-nav-item {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 11px;
+  justify-content: flex-start;
+  gap: 12px;
+  height: 45px;
   min-height: 45px;
-  padding: 0 11px;
+  padding: 0 11px 0 13.5px;
+  overflow: hidden;
   border-radius: 9px;
   color: #e1f0eb;
   font-size: 14px;
@@ -743,11 +686,6 @@ defineExpose({
   line-height: 1.3;
   text-decoration: none;
   transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.ws-rail .ws-nav-item.ws-nav-compact {
-  justify-content: center;
-  padding: 0;
 }
 
 .ws-rail .ws-nav-item:hover:not(.ws-nav-active) {
@@ -824,11 +762,11 @@ defineExpose({
   background-color: #92400e;
 }
 
-/* Compact Collapsed Rail Indicators */
+/* Compact Collapsed Rail Indicators (pinned to left icon edge so they never slide during expand) */
 .ws-rail .ws-compact-amber {
   position: absolute;
   top: 4px;
-  right: 4px;
+  left: 25px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -846,7 +784,7 @@ defineExpose({
 .ws-rail .ws-compact-check {
   position: absolute;
   top: 5px;
-  right: 6px;
+  left: 27px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -865,7 +803,7 @@ defineExpose({
 .ws-rail .ws-compact-dot {
   position: absolute;
   top: 7px;
-  right: 7px;
+  left: 31px;
   width: 8px;
   height: 8px;
   border-radius: 9999px;
@@ -883,23 +821,22 @@ defineExpose({
   background-color: #86efac;
 }
 
-/* Account Footer Trigger & Menu */
+/* Account Footer Trigger & Menu:
+   11px footer padding + 7px trigger padding = 18px avatar left edge -> center at 34px (= 68px / 2) */
 .ws-rail .ws-account-trigger {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 10px;
   width: 100%;
+  height: 45px;
   min-height: 45px;
-  padding: 4px 8px;
+  padding: 4px 8px 4px 7px;
+  overflow: hidden;
   border-radius: 9px;
   cursor: pointer;
   color: #e1f0eb;
   transition: background-color 0.15s ease;
-}
-
-.ws-rail .ws-account-trigger.ws-account-trigger-compact {
-  justify-content: center;
-  padding: 4px;
 }
 
 .ws-rail .ws-account-trigger:hover {
@@ -931,12 +868,6 @@ defineExpose({
   bottom: calc(100% + 8px);
 }
 
-.ws-rail .ws-account-menu-rail {
-  left: calc(100% + 12px);
-  bottom: 0;
-  width: 224px;
-}
-
 .ws-rail .ws-account-signout {
   color: #fecdd3;
   transition: background-color 0.15s ease, color 0.15s ease;
@@ -947,23 +878,13 @@ defineExpose({
   color: #ffffff;
 }
 
-/* Collapsed Rail Fixed Tooltip */
-.ws-rail-tooltip {
-  position: fixed;
-  left: 78px;
-  z-index: 70;
-  transform: translateY(-50%);
-  pointer-events: none;
-  max-width: 260px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background-color: #062b25;
-  color: #f0fdf4;
-  border: 1px solid rgba(189, 246, 217, 0.22);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.24);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.35;
-  white-space: nowrap;
+@media (prefers-reduced-motion: reduce) {
+  .ws-rail .ws-reveal,
+  .ws-rail.ws-state-compact .ws-reveal,
+  .ws-rail .ws-divider-compact,
+  .ws-rail .ws-compact-indicator {
+    transition: none !important;
+    transform: none !important;
+  }
 }
 </style>

@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { AlertTriangle, CalendarDays, Menu } from 'lucide-vue-next'
+import ActionModal from './components/ActionModal.vue'
 import PreferenceControls from './components/PreferenceControls.vue'
 import WorkspaceSidebar from './components/WorkspaceSidebar.vue'
 import { tr } from './lib/preferences'
@@ -9,8 +10,9 @@ import { useAuth } from './stores/auth'
 import { useDatasetStore } from './stores/dataset'
 import { useScheduleStore } from './stores/schedule'
 
-const SIDEBAR_COLLAPSED_KEY = 'vais-sidebar-collapsed'
-const DESKTOP_MEDIA_QUERY = '(min-width: 768px)'
+const DESKTOP_HOVER_MEDIA_QUERY = '(min-width: 768px) and (hover: hover) and (pointer: fine)'
+const HOVER_OPEN_DELAY_MS = 100
+const HOVER_CLOSE_DELAY_MS = 250
 
 const route = useRoute()
 const router = useRouter()
@@ -18,41 +20,40 @@ const auth = useAuth()
 const dataset = useDatasetStore()
 const schedule = useScheduleStore()
 
-function readCollapsedPreference() {
-  try {
-    return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'
-  } catch {
-    return false
-  }
-}
-
-function writeCollapsedPreference(value) {
-  try {
-    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, value ? '1' : '0')
-  } catch {
-    /* storage unavailable — keep working with in-memory state */
-  }
-}
-
 const routerReady = ref(false)
-const sidebarCollapsed = ref(readCollapsedPreference())
 const mobileDrawerOpen = ref(false)
+
+// Auto-expanding hover sidebar state (transient UI state — never persisted in localStorage)
+const pointerInsideRail = ref(false)
+const hoverExpanded = ref(false)
+const keyboardFocusedRail = ref(false)
+const accountMenuOpen = ref(false)
+const escapeDismissed = ref(false)
 
 const mobileMenuBtnRef = ref(null)
 const mobileDrawerRef = ref(null)
 const mobileSidebarRef = ref(null)
+const desktopRailPanelRef = ref(null)
 const desktopSidebarRef = ref(null)
 const mainContentRef = ref(null)
 const logoutModal = ref(null)
 
-let desktopMql = null
-let pendingPostNavFocus = false
+let desktopHoverMql = null
+let hoverOpenTimer = null
+let hoverCloseTimer = null
+let lastInputWasKeyboard = false
 
 router.isReady().then(() => {
   routerReady.value = true
 })
 
 const isStandaloneRoute = computed(() => route.name === 'login' || route.name === 'print')
+
+const isDesktopExpanded = computed(
+  () =>
+    !escapeDismissed.value &&
+    (hoverExpanded.value || keyboardFocusedRail.value || accountMenuOpen.value),
+)
 
 // Real current term from dataset store (never fictional; omit demo label unless dev demo active)
 const headerContextLabel = computed(() => {
@@ -74,9 +75,112 @@ const validationIssueCount = computed(() => {
   return Array.isArray(dataset.validationState?.errors) ? dataset.validationState.errors.length : 0
 })
 
-function toggleDesktopSidebar() {
-  sidebarCollapsed.value = !sidebarCollapsed.value
-  writeCollapsedPreference(sidebarCollapsed.value)
+function clearSidebarTimers() {
+  if (hoverOpenTimer) {
+    clearTimeout(hoverOpenTimer)
+    hoverOpenTimer = null
+  }
+  if (hoverCloseTimer) {
+    clearTimeout(hoverCloseTimer)
+    hoverCloseTimer = null
+  }
+}
+
+function scheduleHoverExpand() {
+  if (hoverCloseTimer) {
+    clearTimeout(hoverCloseTimer)
+    hoverCloseTimer = null
+  }
+  if (hoverExpanded.value || escapeDismissed.value) return
+  if (hoverOpenTimer) clearTimeout(hoverOpenTimer)
+  hoverOpenTimer = setTimeout(() => {
+    hoverOpenTimer = null
+    if (pointerInsideRail.value && !escapeDismissed.value) {
+      hoverExpanded.value = true
+    }
+  }, HOVER_OPEN_DELAY_MS)
+}
+
+function scheduleHoverCollapse() {
+  if (hoverOpenTimer) {
+    clearTimeout(hoverOpenTimer)
+    hoverOpenTimer = null
+  }
+  if (hoverCloseTimer) clearTimeout(hoverCloseTimer)
+  hoverCloseTimer = setTimeout(() => {
+    hoverCloseTimer = null
+    if (!pointerInsideRail.value && !keyboardFocusedRail.value && !accountMenuOpen.value) {
+      hoverExpanded.value = false
+    }
+  }, HOVER_CLOSE_DELAY_MS)
+}
+
+function handleRailPointerEnter(event) {
+  if (event?.pointerType === 'touch') return
+  pointerInsideRail.value = true
+  scheduleHoverExpand()
+}
+
+function handleRailPointerLeave(event) {
+  if (event?.pointerType === 'touch') return
+  pointerInsideRail.value = false
+  escapeDismissed.value = false
+  scheduleHoverCollapse()
+}
+
+function handleRailFocusIn(event) {
+  const target = event?.target
+  const isKeyboardNav =
+    lastInputWasKeyboard || (typeof target?.matches === 'function' && target.matches(':focus-visible'))
+  if (!isKeyboardNav) return
+  if (hoverCloseTimer) {
+    clearTimeout(hoverCloseTimer)
+    hoverCloseTimer = null
+  }
+  escapeDismissed.value = false
+  keyboardFocusedRail.value = true
+}
+
+function handleRailFocusOut(event) {
+  const nextTarget = event?.relatedTarget
+  if (nextTarget && desktopRailPanelRef.value?.contains(nextTarget)) {
+    return
+  }
+  keyboardFocusedRail.value = false
+  if (!pointerInsideRail.value && !accountMenuOpen.value) {
+    clearSidebarTimers()
+    hoverExpanded.value = false
+  }
+}
+
+function handleDesktopAccountMenuChange(isOpen) {
+  accountMenuOpen.value = Boolean(isOpen)
+  if (isOpen) {
+    escapeDismissed.value = false
+    clearSidebarTimers()
+    hoverExpanded.value = true
+  } else if (!pointerInsideRail.value && !keyboardFocusedRail.value) {
+    clearSidebarTimers()
+    hoverExpanded.value = false
+  }
+}
+
+function handleGlobalInputKeydown(event) {
+  if (
+    event.key === 'Tab' ||
+    event.key === 'ArrowUp' ||
+    event.key === 'ArrowDown' ||
+    event.key === 'ArrowLeft' ||
+    event.key === 'ArrowRight' ||
+    event.key === 'Enter' ||
+    event.key === ' '
+  ) {
+    lastInputWasKeyboard = true
+  }
+}
+
+function handleGlobalInputPointerDown() {
+  lastInputWasKeyboard = false
 }
 
 function setBodyScrollLock(locked) {
@@ -116,39 +220,62 @@ function getFocusableElements(container) {
 }
 
 function handleWindowKeydown(event) {
-  if (!mobileDrawerOpen.value) return
-
-  if (event.key === 'Escape') {
-    // Nested account menu dismisses first before closing the mobile drawer (Section 4)
-    if (mobileSidebarRef.value?.isAccountMenuOpen?.()) {
-      mobileSidebarRef.value.closeAccountMenu(true)
+  // Mobile modal drawer keyboard trap & Escape handling
+  if (mobileDrawerOpen.value) {
+    if (event.key === 'Escape') {
+      if (mobileSidebarRef.value?.isAccountMenuOpen?.()) {
+        mobileSidebarRef.value.closeAccountMenu(true)
+        return
+      }
+      closeMobileDrawer(true)
       return
     }
-    closeMobileDrawer(true)
+
+    if (event.key === 'Tab') {
+      const focusables = getFocusableElements(mobileDrawerRef.value)
+      if (!focusables.length) return
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      const active = document.activeElement
+      if (event.shiftKey) {
+        if (active === first || !mobileDrawerRef.value?.contains(active)) {
+          event.preventDefault()
+          last.focus()
+        }
+      } else if (active === last || !mobileDrawerRef.value?.contains(active)) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
     return
   }
 
-  if (event.key === 'Tab') {
-    const focusables = getFocusableElements(mobileDrawerRef.value)
-    if (!focusables.length) return
-    const first = focusables[0]
-    const last = focusables[focusables.length - 1]
-    const active = document.activeElement
-    if (event.shiftKey) {
-      if (active === first || !mobileDrawerRef.value?.contains(active)) {
-        event.preventDefault()
-        last.focus()
-      }
-    } else if (active === last || !mobileDrawerRef.value?.contains(active)) {
-      event.preventDefault()
-      first.focus()
+  // Desktop Escape behavior: close account dropdown first; second Escape dismisses expanded rail
+  if (event.key === 'Escape') {
+    if (desktopSidebarRef.value?.isAccountMenuOpen?.()) {
+      desktopSidebarRef.value.closeAccountMenu(true)
+      return
+    }
+    if (isDesktopExpanded.value) {
+      clearSidebarTimers()
+      hoverExpanded.value = false
+      keyboardFocusedRail.value = false
+      escapeDismissed.value = true
     }
   }
 }
 
-function handleDesktopBreakpointChange(event) {
+function handleDesktopHoverBreakpointChange(event) {
   if (event.matches && mobileDrawerOpen.value) {
     closeMobileDrawer(false)
+  }
+  if (!event.matches) {
+    clearSidebarTimers()
+    pointerInsideRail.value = false
+    hoverExpanded.value = false
+    keyboardFocusedRail.value = false
+    accountMenuOpen.value = false
+    escapeDismissed.value = false
   }
 }
 
@@ -180,7 +307,7 @@ async function handleLogout(triggerEl) {
     },
   )
   if (!confirmed) {
-    // Canceling preserves session and restores focus cleanly to the account trigger (Section 3)
+    // Canceling preserves session and restores focus cleanly to the account trigger
     nextTick(() => {
       if (triggerEl && typeof triggerEl.focus === 'function' && document.contains(triggerEl)) {
         triggerEl.focus()
@@ -194,6 +321,10 @@ async function handleLogout(triggerEl) {
   }
 
   closeMobileDrawer(false)
+  clearSidebarTimers()
+  hoverExpanded.value = false
+  keyboardFocusedRail.value = false
+  accountMenuOpen.value = false
   await auth.logout()
   router.replace({ name: 'login' })
 }
@@ -212,22 +343,27 @@ watch(
 )
 
 onMounted(() => {
+  window.addEventListener('keydown', handleGlobalInputKeydown, true)
+  window.addEventListener('pointerdown', handleGlobalInputPointerDown, true)
   window.addEventListener('keydown', handleWindowKeydown)
   if (typeof window !== 'undefined' && window.matchMedia) {
-    desktopMql = window.matchMedia(DESKTOP_MEDIA_QUERY)
-    desktopMql.addEventListener?.('change', handleDesktopBreakpointChange)
+    desktopHoverMql = window.matchMedia(DESKTOP_HOVER_MEDIA_QUERY)
+    desktopHoverMql.addEventListener?.('change', handleDesktopHoverBreakpointChange)
   }
 })
 
 onBeforeUnmount(() => {
+  clearSidebarTimers()
+  window.removeEventListener('keydown', handleGlobalInputKeydown, true)
+  window.removeEventListener('pointerdown', handleGlobalInputPointerDown, true)
   window.removeEventListener('keydown', handleWindowKeydown)
-  desktopMql?.removeEventListener?.('change', handleDesktopBreakpointChange)
+  desktopHoverMql?.removeEventListener?.('change', handleDesktopHoverBreakpointChange)
   setBodyScrollLock(false)
 })
 </script>
 
 <template>
-  <!-- Neutral startup frame until initial route & auth state resolve (F24) -->
+  <!-- Neutral startup frame until initial route & auth state resolve -->
   <div
     v-if="!routerReady"
     class="startup-shell flex min-h-dvh items-center justify-center"
@@ -247,21 +383,30 @@ onBeforeUnmount(() => {
     <!-- Main Authenticated Workspace Shell (background becomes inert while mobile drawer is open) -->
     <div
       class="app-workspace-shell"
-      :style="{ '--sidebar-w': sidebarCollapsed ? '68px' : '238px' }"
       :inert="mobileDrawerOpen || undefined"
     >
-      <!-- Desktop Reserved Sidebar Column (238px expanded / 68px collapsed — never overlays workspace) -->
+      <!-- Permanent 68px Desktop Sidebar Column (main workspace never shifts or resizes) -->
       <aside
-        class="app-desktop-rail hidden md:block"
+        class="app-desktop-rail"
         :aria-label="tr('แถบเมนูด้านข้าง', 'Sidebar navigation')"
       >
-        <WorkspaceSidebar
-          ref="desktopSidebarRef"
-          :collapsed="sidebarCollapsed"
-          @toggle-collapse="toggleDesktopSidebar"
-          @request-logout="handleLogout"
-          @navigate="handleSidebarNavigate(false)"
-        />
+        <div
+          ref="desktopRailPanelRef"
+          class="app-desktop-panel"
+          :class="{ 'is-expanded': isDesktopExpanded }"
+          @pointerenter="handleRailPointerEnter"
+          @pointerleave="handleRailPointerLeave"
+          @focusin="handleRailFocusIn"
+          @focusout="handleRailFocusOut"
+        >
+          <WorkspaceSidebar
+            ref="desktopSidebarRef"
+            :collapsed="!isDesktopExpanded"
+            @account-menu-change="handleDesktopAccountMenuChange"
+            @request-logout="handleLogout"
+            @navigate="handleSidebarNavigate(false)"
+          />
+        </div>
       </aside>
 
       <!-- Right Workspace Column (Header + Main Content) -->
@@ -269,11 +414,11 @@ onBeforeUnmount(() => {
         <!-- Unified Top Bar: Term/Brand Left, Single Locale & Theme Controls Right (64px Desktop / 56px Mobile) -->
         <header class="app-topbar sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3.5 sm:px-6 md:h-16">
           <div class="flex min-w-0 items-center gap-2.5">
-            <!-- Mobile Drawer Opener (44px touch target) -->
+            <!-- Mobile / Touch-Only Drawer Opener (44px touch target) -->
             <button
               ref="mobileMenuBtnRef"
               type="button"
-              class="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 md:hidden"
+              class="app-mobile-menu-btn inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100"
               :aria-label="tr('เปิดเมนูนำทาง', 'Open navigation menu')"
               :aria-expanded="mobileDrawerOpen"
               aria-controls="mobile-nav-drawer"
@@ -282,17 +427,17 @@ onBeforeUnmount(() => {
               <Menu class="size-5" aria-hidden="true" />
             </button>
 
-            <!-- Mobile Brand Mark -->
+            <!-- Mobile / Touch Brand Mark -->
             <span
-              class="inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary-50 text-primary-700 md:hidden"
+              class="app-mobile-brand inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary-50 text-primary-700"
               aria-hidden="true"
             >
               <CalendarDays class="size-4" />
             </span>
 
             <p class="truncate text-sm font-semibold text-slate-800 md:text-[15px]">
-              <span class="md:hidden">{{ tr('จัดตารางสอน AI', 'AI Scheduler') }}</span>
-              <span class="hidden md:inline">{{ headerContextLabel }}</span>
+              <span class="app-mobile-title">{{ tr('จัดตารางสอน AI', 'AI Scheduler') }}</span>
+              <span class="app-desktop-title">{{ headerContextLabel }}</span>
             </p>
 
             <span
@@ -315,7 +460,7 @@ onBeforeUnmount(() => {
           tabindex="-1"
           class="min-w-0 flex-1 px-4 py-6 focus:outline-none sm:px-6 md:px-8 md:py-7"
         >
-          <!-- Contextual Stale-Schedule Notice on View/Export when Data or Rules Changed (S04, S05) -->
+          <!-- Contextual Stale-Schedule Notice on View/Export when Data or Rules Changed -->
           <div
             v-if="showStaleScheduleBanner"
             role="status"
@@ -364,11 +509,11 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- Modal Mobile Navigation Drawer (up to 86vw, capped at 268px, focus-trapped) -->
+    <!-- Modal Mobile / Touch-Tablet Navigation Drawer (up to 86vw, capped at 268px, focus-trapped) -->
     <div
       v-if="mobileDrawerOpen"
       id="mobile-nav-drawer"
-      class="fixed inset-0 z-40 md:hidden"
+      class="app-mobile-drawer fixed inset-0 z-40"
       role="dialog"
       aria-modal="true"
       :aria-label="tr('เมนูนำทางมือถือ', 'Mobile navigation')"
@@ -401,21 +546,69 @@ onBeforeUnmount(() => {
   min-height: 100dvh;
 }
 
-@media (min-width: 768px) {
+/* Mobile & coarse-pointer (non-hover) default: drawer navigation */
+.app-desktop-rail {
+  display: none;
+}
+
+.app-desktop-title {
+  display: none;
+}
+
+/* Fine-pointer hover-capable desktop: permanent 68px rail + smooth 238px overlay */
+@media (min-width: 768px) and (hover: hover) and (pointer: fine) {
   .app-workspace-shell {
     display: grid;
-    grid-template-columns: var(--sidebar-w, 238px) minmax(0, 1fr);
-    transition: grid-template-columns 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    grid-template-columns: 68px minmax(0, 1fr);
   }
 
   .app-desktop-rail {
+    display: block;
     position: sticky;
     top: 0;
     z-index: 30;
     height: 100dvh;
-    width: var(--sidebar-w, 238px);
+    width: 68px;
     overflow: visible;
-    transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .app-desktop-panel {
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 68px;
+    box-shadow: none;
+    transition:
+      width 180ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: width;
+  }
+
+  .app-desktop-panel.is-expanded {
+    width: 238px;
+    box-shadow: 6px 0 24px rgba(2, 26, 21, 0.22);
+    transition:
+      width 200ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .app-mobile-menu-btn,
+  .app-mobile-brand,
+  .app-mobile-title,
+  .app-mobile-drawer {
+    display: none;
+  }
+
+  .app-desktop-title {
+    display: inline;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-desktop-panel,
+  .app-desktop-panel.is-expanded {
+    transition: none !important;
   }
 }
 
