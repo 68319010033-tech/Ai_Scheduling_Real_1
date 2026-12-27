@@ -12,8 +12,10 @@ import {
   Circle,
   Download,
   Eye,
+  FileArchive,
   FileJson,
   FileSpreadsheet,
+  FileText,
   Loader2,
   RefreshCw,
   Sparkles,
@@ -662,10 +664,13 @@ onMounted(() => {
         aria-live="polite"
         class="pointer-events-none flex max-w-md flex-col items-center gap-2.5"
       >
-        <div class="inline-flex size-12 items-center justify-center rounded-xl bg-white text-primary-700">
-          <Upload class="size-6" aria-hidden="true" />
+        <div class="file-fan" aria-hidden="true">
+          <div class="file-card file-left"><FileSpreadsheet class="size-6" /><span>XLSX</span></div>
+          <div class="file-card file-mid"><FileText class="size-6" /><span>CSV</span></div>
+          <div class="file-card file-right"><FileArchive class="size-6" /><span>ZIP</span></div>
+          <CheckCircle2 v-if="dataset.allTablesLoaded" class="fan-check size-6" />
         </div>
-        <p class="text-base font-bold text-primary-900">
+        <p class="mt-1 text-base font-bold text-primary-900">
           {{ tr('วางไฟล์เพื่ออัปโหลด', 'Drop files to upload') }}
         </p>
         <p class="text-xs text-slate-600">
@@ -792,8 +797,11 @@ onMounted(() => {
         aria-live="polite"
         class="flex w-full max-w-lg flex-col items-center gap-2.5"
       >
-        <div class="inline-flex size-12 items-center justify-center rounded-xl bg-white text-primary-700">
-          <CheckCircle2 class="size-6" aria-hidden="true" />
+        <div class="file-fan" aria-hidden="true">
+          <div class="file-card file-left"><FileSpreadsheet class="size-6" /><span>XLSX</span></div>
+          <div class="file-card file-mid"><FileText class="size-6" /><span>CSV</span></div>
+          <div class="file-card file-right"><FileArchive class="size-6" /><span>ZIP</span></div>
+          <CheckCircle2 class="fan-check size-6" />
         </div>
 
         <template v-if="sampleNotice">
@@ -841,10 +849,13 @@ onMounted(() => {
 
       <!-- State A: Idle -->
       <div v-else class="flex w-full max-w-md flex-col items-center gap-2.5">
-        <div class="inline-flex size-12 items-center justify-center rounded-xl bg-emerald-50 text-primary-700">
-          <Upload class="size-6" aria-hidden="true" />
+        <div class="file-fan" aria-hidden="true">
+          <div class="file-card file-left"><FileSpreadsheet class="size-6" /><span>XLSX</span></div>
+          <div class="file-card file-mid"><FileText class="size-6" /><span>CSV</span></div>
+          <div class="file-card file-right"><FileArchive class="size-6" /><span>ZIP</span></div>
+          <CheckCircle2 v-if="dataset.allTablesLoaded" class="fan-check size-6" />
         </div>
-        <p id="dropzone-idle-title" class="text-base font-bold text-slate-900">
+        <p id="dropzone-idle-title" class="mt-1 text-base font-bold text-slate-900">
           {{
             dataset.allTablesLoaded
               ? tr('นำเข้าครบทุกตารางแล้ว ลากไฟล์ใหม่มาวางเพื่ออัปเดตได้', 'All tables imported. Drop new files to update.')
@@ -1099,7 +1110,7 @@ onMounted(() => {
           </span>
         </div>
 
-        <ul class="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
+        <TransitionGroup tag="ul" name="row" class="relative divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
           <li
             v-for="schema in missingSchemas"
             :key="schema.key"
@@ -1160,7 +1171,7 @@ onMounted(() => {
               </div>
             </div>
           </li>
-        </ul>
+        </TransitionGroup>
       </div>
 
       <!-- Imported / Completed Tables (Collapsible when missing tables exist) -->
@@ -1186,9 +1197,11 @@ onMounted(() => {
           </button>
         </div>
 
-        <ul
+        <TransitionGroup
           v-if="isLoadedSectionExpanded"
-          class="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white"
+          tag="ul"
+          name="row"
+          class="relative divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white"
         >
           <li
             v-for="schema in loadedSchemas"
@@ -1233,11 +1246,11 @@ onMounted(() => {
                 </button>
                 <button
                   type="button"
-                  class="inline-flex size-10 cursor-pointer items-center justify-center rounded-xl border border-red-200 bg-white text-red-600"
+                  class="danger-btn inline-flex size-10 cursor-pointer items-center justify-center rounded-xl border border-red-200 bg-white text-red-600"
                   :aria-label="tr(`นำตาราง ${schema.labelTh} ออก`, `Remove ${schema.labelEn}`)"
                   @click="handleRemoveTable(schema.key)"
                 >
-                  <Trash2 class="size-4" aria-hidden="true" />
+                  <Trash2 class="trash-icon size-4" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -1279,7 +1292,7 @@ onMounted(() => {
               </div>
             </div>
           </li>
-        </ul>
+        </TransitionGroup>
       </div>
     </section>
 
@@ -1341,10 +1354,10 @@ onMounted(() => {
           <button
             v-if="dataset.hasAnyData"
             type="button"
-            class="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700"
+            class="danger-btn inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700"
             @click="handleClearAll"
           >
-            <Trash2 class="size-4" aria-hidden="true" />
+            <Trash2 class="trash-icon size-4" aria-hidden="true" />
             <span>{{ tr('ล้างข้อมูลทั้งหมด', 'Clear all') }}</span>
           </button>
         </div>
@@ -1374,7 +1387,7 @@ onMounted(() => {
       </div>
 
       <!-- Expandable Sample Dataset Picker -->
-      <div v-if="showSamplesPanel" class="grid gap-2.5 pt-1 sm:grid-cols-2">
+      <div v-if="showSamplesPanel" class="pop-panel grid gap-2.5 pt-1 sm:grid-cols-2">
         <button
           v-for="sample in SAMPLE_CATALOG"
           :key="sample.id"
@@ -1464,10 +1477,150 @@ onMounted(() => {
   </div>
 </template>
 
-<!-- Unscoped Dark Mode styling for Upload Dropzone (AGENTS.md Rule 1 compliant) -->
+<!-- Unscoped Upload Dropzone, File-Fan Cards, Animations & Dark Mode (AGENTS.md Rule 1 compliant) -->
 <style>
 .upload-page .upload-dropzone {
-  transition: border-color 0.16s ease, background-color 0.16s ease;
+  transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.upload-page .upload-dropzone:hover:not(.is-error) {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px rgb(4 120 87 / 0.12);
+}
+
+.upload-page .upload-dropzone.is-dragging {
+  transform: scale(1.015);
+}
+
+/* Signature 3-card XLSX / CSV / ZIP fan animation */
+.upload-page .file-fan {
+  position: relative;
+  width: 9rem;
+  height: 4.5rem;
+  margin: 0 auto;
+}
+
+.upload-page .file-card {
+  position: absolute;
+  left: 50%;
+  top: 0.25rem;
+  width: 3rem;
+  height: 3.75rem;
+  margin-left: -1.5rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border: 1px solid #a7f3d0;
+  border-radius: 0.5rem;
+  background: #ecfdf5;
+  color: #047857;
+  font-size: 10px;
+  font-weight: 700;
+  box-shadow: 0 2px 6px rgb(6 78 59 / 0.12);
+  transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.upload-page .file-left {
+  transform: translateX(-1.5rem) rotate(-10deg);
+}
+
+.upload-page .file-mid {
+  z-index: 1;
+  background: #ffffff;
+}
+
+.upload-page .file-right {
+  transform: translateX(1.5rem) rotate(10deg);
+}
+
+.upload-page .upload-dropzone:hover .file-left,
+.upload-page .upload-dropzone.is-dragging .file-left {
+  transform: translateX(-2.75rem) rotate(-18deg);
+}
+
+.upload-page .upload-dropzone:hover .file-mid,
+.upload-page .upload-dropzone.is-dragging .file-mid {
+  transform: translateY(-0.4rem);
+}
+
+.upload-page .upload-dropzone:hover .file-right,
+.upload-page .upload-dropzone.is-dragging .file-right {
+  transform: translateX(2.75rem) rotate(18deg);
+}
+
+.upload-page .fan-check {
+  position: absolute;
+  z-index: 2;
+  right: 2.25rem;
+  bottom: 0;
+  border-radius: 9999px;
+  background: #ffffff;
+  color: #047857;
+  animation: upload-pop 0.3s ease-out;
+}
+
+/* Danger button hover & trash-icon shake */
+.upload-page .danger-btn {
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.12s ease;
+}
+
+.upload-page .danger-btn:hover,
+.upload-page .danger-btn:focus-visible {
+  background-color: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+.upload-page .danger-btn:active {
+  transform: scale(0.95);
+}
+
+.upload-page .danger-btn:hover .trash-icon,
+.upload-page .danger-btn:focus-visible .trash-icon {
+  animation: upload-shake 0.4s ease-in-out 2;
+}
+
+.upload-page .pop-panel {
+  animation: upload-pop 0.16s ease-out;
+}
+
+/* Smooth table row list transitions */
+.upload-page .row-move,
+.upload-page .row-enter-active {
+  transition: transform 0.35s ease, opacity 0.35s ease;
+}
+
+.upload-page .row-enter-from {
+  opacity: 0;
+  transform: translateX(-12px);
+}
+
+@keyframes upload-shake {
+  25% { transform: rotate(-15deg); }
+  75% { transform: rotate(15deg); }
+}
+
+@keyframes upload-pop {
+  from { opacity: 0; transform: translateY(-4px) scale(0.96); }
+}
+
+/* Dark Mode support for File-Fan Cards & Dropzone States */
+:root[data-theme="dark"] .upload-page .file-card {
+  border-color: rgba(52, 211, 153, 0.35);
+  background: #102a23;
+  color: #6ee7b7;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+}
+
+:root[data-theme="dark"] .upload-page .file-mid {
+  background: #15352c;
+}
+
+:root[data-theme="dark"] .upload-page .fan-check {
+  background: #0d1f1b;
+  color: #34d399;
 }
 
 :root[data-theme="dark"] .upload-page .upload-dropzone.is-dragging {
@@ -1488,5 +1641,21 @@ onMounted(() => {
 :root[data-theme="dark"] .upload-page .upload-dropzone.is-success {
   border-color: rgba(52, 211, 153, 0.55);
   background-color: rgba(16, 185, 129, 0.14);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .upload-page .upload-dropzone:hover,
+  .upload-page .upload-dropzone.is-dragging,
+  .upload-page .file-card,
+  .upload-page .fan-check,
+  .upload-page .pop-panel,
+  .upload-page .danger-btn:hover .trash-icon,
+  .upload-page .danger-btn:focus-visible .trash-icon,
+  .upload-page .row-move,
+  .upload-page .row-enter-active {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
 }
 </style>
