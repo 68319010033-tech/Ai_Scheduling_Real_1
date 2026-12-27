@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { apiRequest } from '../lib/api'
 import { normalizeTableRows, parseUploadedFile } from '../lib/csv'
-import { TABLE_KEYS, TABLE_SCHEMAS } from '../lib/schema'
+import { TABLE_KEYS, TABLE_SCHEMA_MAP, TABLE_SCHEMAS } from '../lib/schema'
 import { createSampleById, createSampleDataset, SAMPLE_CATALOG } from '../mocks/sampleDataset'
 import { useAuth } from './auth'
 
@@ -77,6 +77,18 @@ export const useDatasetStore = defineStore('dataset', () => {
   const activeSavedId = ref('')
   const hydratedAccountKey = ref('')
 
+  // Durable sync & version history state (Phase 1 & 4)
+  const syncStatus = ref('idle') // 'idle' | 'saving' | 'saved_cloud' | 'saved_local' | 'unsaved' | 'offline' | 'error'
+  const lastSavedAt = ref('')
+  const syncError = ref('')
+  const isArchived = ref(false)
+  const activityHistory = ref([]) // [{ id, timestamp, action, table, summaryTh, summaryEn, previousValue, newValue, version, actor }]
+  const versionSnapshots = ref([]) // Local + Cloud revision metadata
+  const scheduleImpact = ref(null) // { affectsSchedule, affectedSections, summaryTh, summaryEn, detectedAt }
+
+  let autoSyncTimer = null
+  let syncSeq = 0
+
   function accountScope() {
     return auth.user?.id || 'guest'
   }
@@ -87,6 +99,205 @@ export const useDatasetStore = defineStore('dataset', () => {
 
   function savedKey() {
     return `vais-dataset-saved-${accountScope()}`
+  }
+
+  function lastIdKey() {
+    return `vais-dataset-last-id-${accountScope()}`
+  }
+
+  function recordHistory({
+    action = 'edit',
+    table = '',
+    summaryTh = '',
+    summaryEn = '',
+    previousValue = '',
+    newValue = '',
+    actor = 'user',
+  }) {
+    activityHistory.value.unshift({
+      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+      action,
+      table,
+      summaryTh: summaryTh || summaryEn,
+      summaryEn: summaryEn || summaryTh,
+      previousValue: String(previousValue ?? ''),
+      newValue: String(newValue ?? ''),
+      version: backendDatasetVersion.value || datasetVersion.value || 1,
+      actor: actor === 'user' ? (auth.user?.email || auth.user?.name || 'user') : actor,
+    })
+    if (activityHistory.value.length > 100) {
+      activityHistory.value.length = 100
+    }
+  }
+
+  function pushLocalRevisionSnapshot(note = '') {
+    if (!hasAnyData.value) return
+    const counts = {}
+    for (const k of TABLE_KEYS) counts[k] = tables.value[k]?.rows?.length || 0
+    versionSnapshots.value.unshift({
+      id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      version: backendDatasetVersion.value || datasetVersion.value || 1,
+      savedAt: new Date().toISOString(),
+      note: note || `v${backendDatasetVersion.value || datasetVersion.value || 1}`,
+      source: backendDatasetId.value ? 'cloud' : 'local',
+      counts,
+      tables: JSON.parse(JSON.stringify(tables.value)),
+    })
+    if (versionSnapshots.value.length > 8) {
+      versionSnapshots.value.length = 8
+    }
+  }
+
+  function persistLastDatasetRef(id) {
+    try {
+      if (id) localStorage.setItem(lastIdKey(), String(id))
+      else localStorage.removeItem(lastIdKey())
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
+  function readLastDatasetRef() {
+    try {
+      return localStorage.getItem(lastIdKey()) || ''
+    } catch {
+      return ''
+    }
+  }
+
+  function scheduleAutoSync(historyNote = '', historyAction = 'dataset_updated') {
+    if (!hasAnyData.value) return
+    if (autoSyncTimer) clearTimeout(autoSyncTimer)
+
+    // If linked to an authenticated cloud dataset, debounce PUT sync
+    if (auth.backendOnline && auth.user && auth.authStatus === 'authenticated' && backendDatasetId.value && backendDatasetVersion.value > 0) {
+      syncStatus.value = 'unsaved'
+      autoSyncTimer = setTimeout(() => {
+        autoSyncTimer = null
+        syncActiveToServer({ historyNote, historyAction })
+      }, 900)
+      return
+    }
+
+    // If linked to a local saved snapshot, update it quietly so changes persist across browser close!
+    if (activeSavedId.value) {
+      const localIdx = savedDatasets.value.findIndex((s) => !s.backendId && s.id === activeSavedId.value)
+      if (localIdx >= 0) {
+        const existing = savedDatasets.value[localIdx]
+        const updatedSnap = {
+          ...existing,
+          name: datasetName.value || existing.name,
+          workspaceLabel: workspaceLabel.value,
+          datasetVersion: datasetVersion.value,
+          meta: `${loadedCount.value}/9 ตาราง • ${summaryCounts.value.sections} ตอนเรียน`,
+          savedAt: new Date().toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' }),
+          updatedAtIso: new Date().toISOString(),
+          tables: JSON.parse(JSON.stringify(tables.value)),
+          cleansingLog: JSON.parse(JSON.stringify(cleansingLog.value)),
+          activityHistory: JSON.parse(JSON.stringify(activityHistory.value.slice(0, 50))),
+        }
+        const localOnly = savedDatasets.value.filter((s) => !s.backendId && s.id !== existing.id)
+        const persisted = safeWriteLocal(savedKey(), [updatedSnap, ...localOnly])
+        const apiItems = savedDatasets.value.filter((s) => s.backendId)
+        savedDatasets.value = [...apiItems, ...persisted]
+        syncStatus.value = 'saved_local'
+        lastSavedAt.value = new Date().toISOString()
+        persistLastDatasetRef(updatedSnap.id)
+        return
+      }
+    }
+
+    syncStatus.value = auth.backendOnline ? 'unsaved' : 'offline'
+  }
+
+  async function syncActiveToServer({ historyNote = '', historyAction = 'dataset_updated' } = {}) {
+    if (!hasAnyData.value) return null
+    if (!auth.backendOnline || !auth.user || auth.authStatus !== 'authenticated') {
+      syncStatus.value = 'offline'
+      return null
+    }
+    const reqSeq = ++syncSeq
+    syncStatus.value = 'saving'
+    syncError.value = ''
+
+    const plainTables = buildPlainTablesPayload()
+    const displayName = (datasetName.value || workspaceLabel.value || 'Uploaded Dataset').trim()
+
+    try {
+      if (backendDatasetId.value && backendDatasetVersion.value > 0) {
+        const putRes = await apiRequest(`/datasets/${backendDatasetId.value}`, {
+          method: 'PUT',
+          body: {
+            expectedVersion: backendDatasetVersion.value,
+            name: displayName,
+            semester: workspaceLabel.value,
+            archived: isArchived.value,
+            allowDraft: true,
+            autoClean: false,
+            tables: plainTables,
+            historyNote,
+            historyAction,
+          },
+          timeoutMs: 15000,
+        })
+        if (reqSeq !== syncSeq) return null // Ignore stale response
+        if (putRes?.dataset?.id) {
+          backendDatasetId.value = putRes.dataset.id
+          backendDatasetVersion.value = Number(putRes.dataset.version || backendDatasetVersion.value + 1)
+          datasetVersion.value = backendDatasetVersion.value
+          activeSavedId.value = putRes.dataset.id
+          syncStatus.value = 'saved_cloud'
+          lastSavedAt.value = putRes.dataset.updatedAt || new Date().toISOString()
+          if (Array.isArray(putRes.revisions)) {
+            const localRevs = versionSnapshots.value.filter((r) => r.source === 'local')
+            const cloudRevs = putRes.revisions.map((r) => ({ ...r, id: `cloud-v${r.version}`, source: 'cloud' }))
+            versionSnapshots.value = [...cloudRevs, ...localRevs].slice(0, 10)
+          }
+          persistLastDatasetRef(putRes.dataset.id)
+          persistActive()
+          refreshBackendDatasets().catch(() => {})
+          return putRes.dataset
+        }
+      } else {
+        const postRes = await apiRequest('/datasets/upload', {
+          method: 'POST',
+          body: {
+            mode: 'commit',
+            allowDraft: true,
+            autoClean: false,
+            name: displayName,
+            semester: workspaceLabel.value,
+            tables: plainTables,
+            historyNote: historyNote || `Saved "${displayName}"`,
+          },
+          timeoutMs: 15000,
+        })
+        if (reqSeq !== syncSeq) return null
+        if (postRes?.dataset?.id) {
+          backendDatasetId.value = postRes.dataset.id
+          backendDatasetVersion.value = Number(postRes.dataset.version || 1)
+          datasetId.value = postRes.dataset.id
+          datasetVersion.value = backendDatasetVersion.value
+          activeSavedId.value = postRes.dataset.id
+          syncStatus.value = 'saved_cloud'
+          lastSavedAt.value = postRes.dataset.updatedAt || new Date().toISOString()
+          persistLastDatasetRef(postRes.dataset.id)
+          persistActive()
+          refreshBackendDatasets().catch(() => {})
+          return postRes.dataset
+        }
+      }
+      throw new Error('Server did not confirm save')
+    } catch (err) {
+      if (reqSeq !== syncSeq) return null
+      syncStatus.value = 'error'
+      syncError.value =
+        err?.status === 409
+          ? 'พบเวอร์ชันใหม่กว่าบนเซิร์ฟเวอร์ กรุณาโหลดข้อมูลล่าสุดแล้วลองอีกครั้ง'
+          : 'ไม่สามารถบันทึกไปยังเซิร์ฟเวอร์ได้ กรุณาลองอีกครั้ง'
+      return null
+    }
   }
 
   function hydrateForAccount(force = false) {
@@ -108,6 +319,10 @@ export const useDatasetStore = defineStore('dataset', () => {
       activeSampleId.value = active.activeSampleId || ''
       activeSavedId.value = active.activeSavedId || ''
       cleansingLog.value = Array.isArray(active.cleansingLog) ? active.cleansingLog : []
+      activityHistory.value = Array.isArray(active.activityHistory) ? active.activityHistory : []
+      lastSavedAt.value = active.lastSavedAt || ''
+      syncStatus.value = active.syncStatus || (active.backendDatasetId ? 'saved_cloud' : active.activeSavedId ? 'saved_local' : 'idle')
+      isArchived.value = Boolean(active.isArchived)
       validationState.value = active.validationState || {
         status: 'unchecked',
         errors: [],
@@ -158,6 +373,10 @@ export const useDatasetStore = defineStore('dataset', () => {
       activeSavedId: activeSavedId.value,
       tables: tables.value,
       cleansingLog: cleansingLog.value,
+      activityHistory: activityHistory.value.slice(0, 80),
+      lastSavedAt: lastSavedAt.value,
+      syncStatus: syncStatus.value,
+      isArchived: isArchived.value,
       validationState: validationState.value,
     }
     try {
@@ -592,7 +811,14 @@ export const useDatasetStore = defineStore('dataset', () => {
         id: d.id,
         backendId: d.id,
         name: d.name,
-        meta: `v${d.version} • ${d.summary?.counts?.sections ?? 0} ตอนเรียน • Cloud`,
+        semester: d.semester || '',
+        archived: Boolean(d.archived),
+        isDraft: Boolean(d.isDraft),
+        version: Number(d.version || 1),
+        status: d.status || 'clean',
+        counts: d.summary?.counts || null,
+        meta: `v${d.version} · ${d.summary?.counts?.sections ?? 0} ตอนเรียน`,
+        updatedAtIso: d.updatedAt || '',
         savedAt: d.updatedAt ? new Date(d.updatedAt).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' }) : '',
       }))
       const localOnly = savedDatasets.value.filter((s) => !s.backendId)
@@ -600,6 +826,22 @@ export const useDatasetStore = defineStore('dataset', () => {
     } catch {
       /* keep local list */
     }
+  }
+
+  /**
+   * Resume last saved dataset safely on returning visit (only when workspace is currently empty).
+   */
+  async function resumeLastDatasetIfEmpty() {
+    hydrateForAccount()
+    await refreshBackendDatasets()
+    if (hasAnyData.value) return false
+    const preferredId = readLastDatasetRef()
+    const target =
+      (preferredId ? savedDatasets.value.find((s) => s.id === preferredId && !s.archived) : null) ||
+      savedDatasets.value.find((s) => !s.archived) ||
+      null
+    if (!target) return false
+    return await loadSavedSnapshot(target)
   }
 
   function clearWorkspace() {
@@ -631,35 +873,71 @@ export const useDatasetStore = defineStore('dataset', () => {
     const cleanName = String(name || '').trim()
     if (!cleanName || !hasAnyData.value) return null
 
-    if (auth.backendOnline && allTablesLoaded.value) {
+    if (auth.backendOnline && auth.user && auth.authStatus === 'authenticated') {
       try {
-        const synced = await syncToBackend({ autoClean: false, name: cleanName })
-        if (synced?.dataset?.id) {
-          activeSavedId.value = synced.dataset.id
-          datasetName.value = cleanName
-          persistActive()
-          return {
-            id: synced.dataset.id,
-            backendId: synced.dataset.id,
+        syncStatus.value = 'saving'
+        syncError.value = ''
+        const postRes = await apiRequest('/datasets/upload', {
+          method: 'POST',
+          body: {
+            mode: 'commit',
+            allowDraft: true,
+            autoClean: false,
             name: cleanName,
-            meta: `v${synced.dataset.version} • Cloud`,
+            semester: workspaceLabel.value,
+            tables: buildPlainTablesPayload(),
+            historyNote: `Saved "${cleanName}"`,
+          },
+          timeoutMs: 15000,
+        })
+        if (postRes?.dataset?.id) {
+          backendDatasetId.value = postRes.dataset.id
+          backendDatasetVersion.value = Number(postRes.dataset.version || 1)
+          datasetId.value = postRes.dataset.id
+          datasetVersion.value = backendDatasetVersion.value
+          activeSavedId.value = postRes.dataset.id
+          datasetName.value = cleanName
+          syncStatus.value = 'saved_cloud'
+          lastSavedAt.value = postRes.dataset.updatedAt || new Date().toISOString()
+          recordHistory({
+            action: 'dataset_saved',
+            summaryTh: `บันทึกชุดข้อมูล "${cleanName}" ลงคลาวด์ (v${backendDatasetVersion.value})`,
+            summaryEn: `Saved "${cleanName}" to cloud (v${backendDatasetVersion.value})`,
+          })
+          persistLastDatasetRef(postRes.dataset.id)
+          persistActive()
+          refreshBackendDatasets().catch(() => {})
+          return {
+            id: postRes.dataset.id,
+            backendId: postRes.dataset.id,
+            name: cleanName,
+            semester: workspaceLabel.value,
+            version: backendDatasetVersion.value,
+            meta: `v${postRes.dataset.version} · Cloud`,
           }
         }
       } catch {
-        /* fall back to saving locally if dataset still has validation errors */
+        syncStatus.value = 'error'
+        /* fall back transparently to local save — caller sees !saved.backendId */
       }
     }
 
+    const nowIso = new Date().toISOString()
     const snapshot = {
       id: `snap-${Date.now()}`,
       name: cleanName,
+      semester: workspaceLabel.value,
+      archived: false,
+      version: datasetVersion.value,
       meta: `${loadedCount.value}/9 ตาราง • ${summaryCounts.value.sections} ตอนเรียน`,
-      savedAt: new Date().toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' }),
+      updatedAtIso: nowIso,
+      savedAt: new Date(nowIso).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' }),
       workspaceLabel: workspaceLabel.value,
       datasetId: datasetId.value || `ds-${Date.now()}`,
       datasetVersion: datasetVersion.value,
       tables: JSON.parse(JSON.stringify(tables.value)),
       cleansingLog: JSON.parse(JSON.stringify(cleansingLog.value)),
+      activityHistory: JSON.parse(JSON.stringify(activityHistory.value.slice(0, 50))),
     }
     const localOnly = savedDatasets.value.filter((i) => !i.backendId && i.name !== cleanName)
     const savedLocal = safeWriteLocal(savedKey(), [snapshot, ...localOnly])
@@ -667,6 +945,14 @@ export const useDatasetStore = defineStore('dataset', () => {
     savedDatasets.value = [...apiItems, ...savedLocal]
     activeSavedId.value = snapshot.id
     datasetName.value = cleanName
+    syncStatus.value = 'saved_local'
+    lastSavedAt.value = nowIso
+    recordHistory({
+      action: 'dataset_saved_local',
+      summaryTh: `บันทึกชุดข้อมูล "${cleanName}" ไว้ในเครื่อง`,
+      summaryEn: `Saved "${cleanName}" locally`,
+    })
+    persistLastDatasetRef(snapshot.id)
     persistActive()
     return snapshot
   }
@@ -683,7 +969,7 @@ export const useDatasetStore = defineStore('dataset', () => {
           for (const schema of TABLE_SCHEMAS) {
             const rows = Array.isArray(rec.tables[schema.key]) ? rec.tables[schema.key] : []
             nextTables[schema.key] = {
-              loaded: true,
+              loaded: rows.length > 0 || !rec.isDraft || schema.allowEmpty,
               sourceName: `${rec.name} (${schema.key})`,
               sheet: schema.key,
               columns: [...schema.columns],
@@ -701,11 +987,33 @@ export const useDatasetStore = defineStore('dataset', () => {
           backendDatasetId.value = rec.id
           backendDatasetVersion.value = Number(rec.version || 1)
           datasetId.value = rec.id
+          datasetVersion.value = backendDatasetVersion.value
           datasetName.value = rec.name
+          if (rec.semester) workspaceLabel.value = rec.semester
+          isArchived.value = Boolean(rec.archived)
           activeSavedId.value = rec.id
+          syncStatus.value = 'saved_cloud'
+          lastSavedAt.value = rec.updatedAt || now
+          syncError.value = ''
+          scheduleImpact.value = null
           undoStack.value = []
           pendingSheets.value = []
+          if (Array.isArray(rec.history)) {
+            activityHistory.value = rec.history.map((h) => ({
+              ...h,
+              summaryTh: h.summaryTh || h.summary || '',
+              summaryEn: h.summaryEn || h.summary || '',
+            }))
+          }
+          if (Array.isArray(rec.revisions)) {
+            versionSnapshots.value = rec.revisions.map((r) => ({
+              ...r,
+              id: `cloud-v${r.version}`,
+              source: 'cloud',
+            }))
+          }
           markUnchecked()
+          persistLastDatasetRef(rec.id)
           persistActive()
           return true
         }
@@ -723,19 +1031,278 @@ export const useDatasetStore = defineStore('dataset', () => {
       }
     }
     tables.value = nextTables
-    workspaceLabel.value = found.workspaceLabel || workspaceLabel.value
+    workspaceLabel.value = found.semester || found.workspaceLabel || workspaceLabel.value
     datasetId.value = found.datasetId || `ds-${Date.now()}`
     backendDatasetId.value = ''
     backendDatasetVersion.value = 0
-    datasetVersion.value = Number(found.datasetVersion || 1)
+    datasetVersion.value = Number(found.version || found.datasetVersion || 1)
     datasetName.value = found.name
+    isArchived.value = Boolean(found.archived)
     activeSavedId.value = found.id
+    syncStatus.value = 'saved_local'
+    lastSavedAt.value = found.updatedAtIso || ''
+    syncError.value = ''
+    scheduleImpact.value = null
     cleansingLog.value = Array.isArray(found.cleansingLog) ? JSON.parse(JSON.stringify(found.cleansingLog)) : []
+    activityHistory.value = Array.isArray(found.activityHistory) ? JSON.parse(JSON.stringify(found.activityHistory)) : []
     undoStack.value = []
     pendingSheets.value = []
     markUnchecked()
+    persistLastDatasetRef(found.id)
     persistActive()
     return true
+  }
+
+  async function renameSavedDataset(item, newName) {
+    const clean = String(newName || '').trim()
+    if (!clean || !item) return false
+    if (item.backendId && auth.backendOnline) {
+      try {
+        const res = await apiRequest(`/datasets/${item.backendId}`, {
+          method: 'PUT',
+          body: {
+            expectedVersion: Number(item.version || 1),
+            name: clean,
+            historyAction: 'dataset_renamed',
+            historyNote: `Renamed to "${clean}"`,
+          },
+        })
+        if (res?.dataset?.id) {
+          if (backendDatasetId.value === item.backendId) {
+            datasetName.value = clean
+            backendDatasetVersion.value = Number(res.dataset.version || backendDatasetVersion.value + 1)
+            persistActive()
+          }
+          await refreshBackendDatasets()
+          return true
+        }
+      } catch {
+        return false
+      }
+    }
+    const localOnly = savedDatasets.value
+      .filter((s) => !s.backendId)
+      .map((s) => (s.id === item.id ? { ...s, name: clean, updatedAtIso: new Date().toISOString() } : s))
+    const persisted = safeWriteLocal(savedKey(), localOnly)
+    savedDatasets.value = [...savedDatasets.value.filter((s) => s.backendId), ...persisted]
+    if (activeSavedId.value === item.id) {
+      datasetName.value = clean
+      persistActive()
+    }
+    return true
+  }
+
+  async function toggleArchiveSavedDataset(item) {
+    if (!item) return false
+    const nextArchived = !item.archived
+    if (item.backendId && auth.backendOnline) {
+      try {
+        const res = await apiRequest(`/datasets/${item.backendId}`, {
+          method: 'PUT',
+          body: {
+            expectedVersion: Number(item.version || 1),
+            archived: nextArchived,
+            historyAction: nextArchived ? 'dataset_archived' : 'dataset_unarchived',
+            historyNote: nextArchived ? 'Archived dataset' : 'Unarchived dataset',
+          },
+        })
+        if (res?.dataset?.id) {
+          if (backendDatasetId.value === item.backendId) {
+            isArchived.value = nextArchived
+            backendDatasetVersion.value = Number(res.dataset.version || backendDatasetVersion.value + 1)
+            persistActive()
+          }
+          await refreshBackendDatasets()
+          return true
+        }
+      } catch {
+        return false
+      }
+    }
+    const localOnly = savedDatasets.value
+      .filter((s) => !s.backendId)
+      .map((s) => (s.id === item.id ? { ...s, archived: nextArchived } : s))
+    const persisted = safeWriteLocal(savedKey(), localOnly)
+    savedDatasets.value = [...savedDatasets.value.filter((s) => s.backendId), ...persisted]
+    if (activeSavedId.value === item.id) {
+      isArchived.value = nextArchived
+      persistActive()
+    }
+    return true
+  }
+
+  async function fetchTablesForSource(sourceId) {
+    if (sourceId === '__current__') {
+      return JSON.parse(JSON.stringify(tables.value))
+    }
+    const found = savedDatasets.value.find((s) => s.id === sourceId)
+    if (!found) return null
+    if (found.backendId && auth.backendOnline) {
+      const res = await apiRequest(`/datasets/${found.backendId}`, { timeoutMs: 8000 })
+      const rec = res?.dataset
+      if (!rec?.tables) return null
+      const wrapped = createEmptyTables()
+      const now = new Date().toISOString()
+      for (const schema of TABLE_SCHEMAS) {
+        const rows = Array.isArray(rec.tables[schema.key]) ? rec.tables[schema.key] : []
+        wrapped[schema.key] = {
+          loaded: rows.length > 0,
+          sourceName: `${rec.name} (${schema.key})`,
+          sheet: schema.key,
+          columns: [...schema.columns],
+          rows: rows.map((r) => {
+            const obj = {}
+            for (const col of schema.columns) obj[col] = r?.[col] === undefined || r?.[col] === null ? '' : String(r[col])
+            return obj
+          }),
+          updatedAt: now,
+        }
+      }
+      return wrapped
+    }
+    return found.tables ? JSON.parse(JSON.stringify(found.tables)) : null
+  }
+
+  /**
+   * Create a brand-new independent semester dataset by selectively copying chosen tables.
+   * Original semester is NEVER mutated; validation & schedules are NOT copied.
+   */
+  async function createSemesterFromDataset({ name, semester, sourceId = '__current__', selectedTableKeys = [] }) {
+    hydrateForAccount()
+    const cleanName = String(name || '').trim()
+    const cleanSemester = String(semester || cleanName).trim()
+    if (!cleanName) return null
+
+    const sourceTables = await fetchTablesForSource(sourceId)
+    if (!sourceTables) return null
+
+    const selectedSet = new Set(selectedTableKeys)
+    const nextTables = createEmptyTables()
+    const now = new Date().toISOString()
+
+    for (const schema of TABLE_SCHEMAS) {
+      if (selectedSet.has(schema.key) && sourceTables[schema.key]) {
+        const clonedRows = JSON.parse(JSON.stringify(sourceTables[schema.key].rows || []))
+        nextTables[schema.key] = {
+          loaded: clonedRows.length > 0 || Boolean(sourceTables[schema.key].loaded),
+          sourceName: `คัดลอกจาก ${sourceTables[schema.key].sourceName || schema.key}`,
+          sheet: schema.key,
+          columns: [...schema.columns],
+          rows: clonedRows,
+          updatedAt: now,
+        }
+      }
+    }
+
+    // Switch active workspace to the brand-new independent dataset (original untouched!)
+    tables.value = nextTables
+    workspaceLabel.value = cleanSemester
+    datasetName.value = cleanName
+    datasetId.value = `ds-sem-${Date.now()}`
+    backendDatasetId.value = ''
+    backendDatasetVersion.value = 0
+    datasetVersion.value = 1
+    activeSavedId.value = ''
+    isArchived.value = false
+    scheduleImpact.value = null
+    cleansingLog.value = []
+    undoStack.value = []
+    pendingSheets.value = []
+    activityHistory.value = []
+    versionSnapshots.value = []
+    markUnchecked()
+
+    recordHistory({
+      action: 'semester_created',
+      summaryTh: `สร้างภาคเรียนใหม่ "${cleanName}" (คัดลอก ${selectedSet.size} ตาราง)`,
+      summaryEn: `Created new semester "${cleanName}" (copied ${selectedSet.size} table(s))`,
+    })
+
+    const saved = await saveCurrentSnapshot(cleanName)
+    return saved
+  }
+
+  async function duplicateSavedDataset(item, newName) {
+    if (!item) return null
+    const targetName = String(newName || `${item.name} (สำเนา)`).trim()
+    return await createSemesterFromDataset({
+      name: targetName,
+      semester: item.semester || item.workspaceLabel || workspaceLabel.value,
+      sourceId: item.id,
+      selectedTableKeys: [...TABLE_KEYS],
+    })
+  }
+
+  async function restoreVersionSnapshot(rev) {
+    if (!rev) return false
+    // Preserve current version safely before restoring
+    pushLocalRevisionSnapshot(`สำรองก่อนกู้คืน v${rev.version}`)
+
+    if (rev.source === 'cloud' && backendDatasetId.value && auth.backendOnline) {
+      try {
+        const res = await apiRequest(`/datasets/${backendDatasetId.value}/restore`, {
+          method: 'POST',
+          body: { version: Number(rev.version) },
+          timeoutMs: 12000,
+        })
+        const rec = res?.dataset
+        if (rec?.tables) {
+          const nextTables = createEmptyTables()
+          const now = new Date().toISOString()
+          for (const schema of TABLE_SCHEMAS) {
+            const rows = Array.isArray(rec.tables[schema.key]) ? rec.tables[schema.key] : []
+            nextTables[schema.key] = {
+              loaded: rows.length > 0 || !rec.isDraft || schema.allowEmpty,
+              sourceName: `${rec.name} (${schema.key})`,
+              sheet: schema.key,
+              columns: [...schema.columns],
+              rows: rows.map((r) => {
+                const obj = {}
+                for (const col of schema.columns) obj[col] = r?.[col] === undefined || r?.[col] === null ? '' : String(r[col])
+                return obj
+              }),
+              updatedAt: now,
+            }
+          }
+          tables.value = nextTables
+          backendDatasetVersion.value = Number(rec.version || backendDatasetVersion.value + 1)
+          datasetVersion.value = backendDatasetVersion.value
+          syncStatus.value = 'saved_cloud'
+          lastSavedAt.value = rec.updatedAt || now
+          if (Array.isArray(rec.history)) {
+            activityHistory.value = rec.history.map((h) => ({
+              ...h,
+              summaryTh: h.summaryTh || h.summary || '',
+              summaryEn: h.summaryEn || h.summary || '',
+            }))
+          }
+          if (Array.isArray(rec.revisions)) {
+            versionSnapshots.value = rec.revisions.map((r) => ({ ...r, id: `cloud-v${r.version}`, source: 'cloud' }))
+          }
+          markUnchecked()
+          persistActive()
+          refreshBackendDatasets().catch(() => {})
+          return true
+        }
+      } catch {
+        return false
+      }
+    }
+
+    if (rev.tables) {
+      tables.value = JSON.parse(JSON.stringify(rev.tables))
+      datasetVersion.value += 1
+      recordHistory({
+        action: 'version_restored',
+        summaryTh: `กู้คืนข้อมูลจากเวอร์ชัน v${rev.version}`,
+        summaryEn: `Restored data from v${rev.version}`,
+      })
+      markUnchecked()
+      persistActive()
+      scheduleAutoSync(`Restored v${rev.version}`, 'version_restored')
+      return true
+    }
+    return false
   }
 
   async function deleteSavedSnapshot(item) {
@@ -870,7 +1437,17 @@ export const useDatasetStore = defineStore('dataset', () => {
       actor,
     })
     markUnchecked()
+    recordHistory({
+      action: 'record_edited',
+      table: tableKey,
+      summaryTh: `แก้ไข ${tableKey} แถว ${rowIndex + 1} (${column})`,
+      summaryEn: `Edited ${tableKey} row ${rowIndex + 1} (${column})`,
+      previousValue: oldValue,
+      newValue,
+      actor,
+    })
     persistActive()
+    scheduleAutoSync(`Edited ${tableKey}.${column}`, 'record_edited')
     return true
   }
 
@@ -878,10 +1455,10 @@ export const useDatasetStore = defineStore('dataset', () => {
     const schema = TABLE_SCHEMA_MAP[tableKey]
     const table = tables.value[tableKey]
     if (!table || !schema) return false
-    const headers = table.headers?.length ? table.headers : [...schema.columns]
-    if (!table.headers?.length) table.headers = [...headers]
+    const columns = table.columns?.length ? table.columns : [...schema.columns]
+    if (!table.columns?.length) table.columns = [...columns]
     const newRow = {}
-    for (const col of headers) {
+    for (const col of columns) {
       newRow[col] = rowValues[col] !== undefined && rowValues[col] !== null ? String(rowValues[col]) : ''
     }
     const rowIndex = table.rows.length
@@ -906,7 +1483,16 @@ export const useDatasetStore = defineStore('dataset', () => {
       actor,
     })
     markUnchecked()
+    recordHistory({
+      action: 'record_added',
+      table: tableKey,
+      summaryTh: `เพิ่มรายการใหม่ในตาราง ${tableKey}`,
+      summaryEn: `Added a new record to ${tableKey}`,
+      newValue: Object.values(newRow).filter(Boolean).slice(0, 2).join(' · '),
+      actor,
+    })
     persistActive()
+    scheduleAutoSync(`Added row to ${tableKey}`, 'record_added')
     return true
   }
 
@@ -932,7 +1518,16 @@ export const useDatasetStore = defineStore('dataset', () => {
       actor,
     })
     markUnchecked()
+    recordHistory({
+      action: 'record_deleted',
+      table: tableKey,
+      summaryTh: `ลบรายการแถวที่ ${rowIndex + 1} ในตาราง ${tableKey}`,
+      summaryEn: `Deleted row ${rowIndex + 1} in ${tableKey}`,
+      previousValue: Object.values(removed).filter(Boolean).slice(0, 2).join(' · '),
+      actor,
+    })
     persistActive()
+    scheduleAutoSync(`Deleted row in ${tableKey}`, 'record_deleted')
     return true
   }
 
@@ -1002,6 +1597,13 @@ export const useDatasetStore = defineStore('dataset', () => {
     draftNotice,
     savedDatasets,
     activeSavedId,
+    syncStatus,
+    lastSavedAt,
+    syncError,
+    isArchived,
+    activityHistory,
+    versionSnapshots,
+    scheduleImpact,
     loadedCount,
     missingTables,
     allTablesLoaded,
@@ -1010,6 +1612,11 @@ export const useDatasetStore = defineStore('dataset', () => {
     summaryCounts,
     hydrateForAccount,
     persistActive,
+    recordHistory,
+    pushLocalRevisionSnapshot,
+    syncActiveToServer,
+    scheduleAutoSync,
+    resumeLastDatasetIfEmpty,
     setTableData,
     removeTable,
     ingestFiles,
@@ -1026,6 +1633,12 @@ export const useDatasetStore = defineStore('dataset', () => {
     saveCurrentSnapshot,
     loadSavedSnapshot,
     deleteSavedSnapshot,
+    renameSavedDataset,
+    toggleArchiveSavedDataset,
+    duplicateSavedDataset,
+    createSemesterFromDataset,
+    restoreVersionSnapshot,
+    fetchTablesForSource,
     buildInputBackupPayload,
     restoreInputBackupFile,
     updateCell,

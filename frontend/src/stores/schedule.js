@@ -156,6 +156,20 @@ export const useScheduleStore = defineStore('schedule', () => {
     }
   }
 
+  function clearActiveSchedule() {
+    activeSchedule.value = null
+    activeSavedScheduleId.value = ''
+    jobStatus.value = 'idle'
+    scheduleUndoStack.value = []
+    lastFailureReasons.value = []
+    lastEngineError.value = ''
+    try {
+      sessionStorage.removeItem(sessionKey())
+    } catch {
+      /* ignore */
+    }
+  }
+
   /**
    * Orphan-Result Guard (AGENTS.md Rule 5):
    * Gate computed schedule views on BOTH activeSchedule entries AND core input presence.
@@ -845,6 +859,7 @@ export const useScheduleStore = defineStore('schedule', () => {
     hasValidResult,
     rulesChangedSinceRun,
     hydrateForAccount,
+    clearActiveSchedule,
     persistConfig,
     addCustomConstraint,
     toggleCustomConstraint,

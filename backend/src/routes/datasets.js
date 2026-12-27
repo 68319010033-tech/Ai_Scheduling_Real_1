@@ -31,17 +31,38 @@ function parseOverridesParam(raw) {
   throw new AppError(400, 'INVALID_OVERRIDES', 'overrides must be a JSON object');
 }
 
+const MAX_DATASET_REVISIONS = 8;
+const MAX_DATASET_HISTORY = 80;
+
 function summarizeDatasetRecord(rec) {
   return {
     id: rec.id,
     name: rec.name,
+    semester: rec.semester || '',
+    archived: Boolean(rec.archived),
+    isDraft: Boolean(rec.isDraft),
     version: rec.version,
-    status: rec.audit?.status || 'clean',
+    status: rec.audit?.status || (rec.isDraft ? 'draft' : 'clean'),
     isClean: Boolean(rec.audit?.isClean),
     autoCleanApplied: Boolean(rec.audit?.autoCleanApplied),
     summary: rec.audit?.summary || null,
+    historyCount: Array.isArray(rec.history) ? rec.history.length : 0,
+    revisionCount: Array.isArray(rec.revisions) ? rec.revisions.length : 0,
     createdAt: rec.createdAt,
     updatedAt: rec.updatedAt,
+  };
+}
+
+function summarizeRevisionEntry(rev) {
+  const counts = {};
+  for (const key of KNOWN_TABLES) {
+    counts[key] = Array.isArray(rev.tables?.[key]) ? rev.tables[key].length : 0;
+  }
+  return {
+    version: rev.version,
+    savedAt: rev.savedAt,
+    note: rev.note || '',
+    counts,
   };
 }
 
@@ -203,7 +224,8 @@ export function createDatasetsRouter({ store, config }) {
       }
 
       // mode === 'commit'
-      if (!audit.isClean) {
+      const allowDraft = parseBoolFlag(req.body?.allowDraft ?? req.query.allowDraft, false);
+      if (!audit.isClean && !allowDraft) {
         throw new AppError(
           422,
           'DATASET_VALIDATION_FAILED',
@@ -218,18 +240,36 @@ export function createDatasetsRouter({ store, config }) {
       }
 
       const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+      const semester = typeof req.body?.semester === 'string' ? req.body.semester.trim() : '';
+      const archived = parseBoolFlag(req.body?.archived, false);
       const name = rawName || defaultName;
       const now = new Date().toISOString();
       const id = crypto.randomUUID();
       const { tables, ...auditMeta } = audit;
 
+      const initialHistory = [
+        {
+          id: `hist-${Date.now()}`,
+          timestamp: now,
+          action: req.body?.sourceAction || 'dataset_saved',
+          summary: req.body?.historyNote || `Saved dataset "${name}"`,
+          version: 1,
+          actor: req.user.email || req.user.id,
+        },
+      ];
+
       const record = {
         id,
         ownerId: req.user.id,
         name,
+        semester,
+        archived,
+        isDraft: !audit.isClean,
         version: 1,
         tables,
         audit: auditMeta,
+        history: initialHistory,
+        revisions: [],
         createdAt: now,
         updatedAt: now,
       };
@@ -311,6 +351,8 @@ export function createDatasetsRouter({ store, config }) {
           ...summarizeDatasetRecord(record),
           tables: record.tables,
           audit: record.audit,
+          history: Array.isArray(record.history) ? record.history : [],
+          revisions: Array.isArray(record.revisions) ? record.revisions.map(summarizeRevisionEntry) : [],
         },
       });
     }),
@@ -337,15 +379,24 @@ export function createDatasetsRouter({ store, config }) {
       }
 
       const autoClean = parseBoolFlag(req.body?.autoClean, false);
+      const allowDraft = parseBoolFlag(req.body?.allowDraft, false);
       const nextName = typeof req.body?.name === 'string' && req.body.name.trim() ? req.body.name.trim() : record.name;
+      const nextSemester =
+        typeof req.body?.semester === 'string' ? req.body.semester.trim() : record.semester || '';
+      const nextArchived =
+        req.body?.archived !== undefined ? parseBoolFlag(req.body.archived, Boolean(record.archived)) : Boolean(record.archived);
 
       let nextTables = record.tables;
       let nextAudit = record.audit;
+      let nextIsDraft = Boolean(record.isDraft);
+      const nextRevisions = Array.isArray(record.revisions) ? [...record.revisions] : [];
+      const nextHistory = Array.isArray(record.history) ? [...record.history] : [];
+      const now = new Date().toISOString();
 
       if (req.body?.tables || req.body?.files) {
         const ingested = normalizeJsonPayload(req.body);
         const audit = auditAndCleanDataset(ingested, { autoClean });
-        if (!audit.isClean) {
+        if (!audit.isClean && !allowDraft) {
           throw new AppError(
             422,
             'DATASET_VALIDATION_FAILED',
@@ -358,18 +409,56 @@ export function createDatasetsRouter({ store, config }) {
             },
           );
         }
+        // Snapshot previous tables into bounded revisions before overwriting
+        if (record.tables) {
+          nextRevisions.unshift({
+            version: record.version,
+            savedAt: record.updatedAt || now,
+            note: `v${record.version}`,
+            tables: record.tables,
+          });
+          if (nextRevisions.length > MAX_DATASET_REVISIONS) {
+            nextRevisions.length = MAX_DATASET_REVISIONS;
+          }
+        }
         const { tables, ...auditMeta } = audit;
         nextTables = tables;
         nextAudit = auditMeta;
+        nextIsDraft = !audit.isClean;
+      }
+
+      const histNote = typeof req.body?.historyNote === 'string' && req.body.historyNote.trim()
+        ? req.body.historyNote.trim()
+        : nextName !== record.name
+          ? `Renamed dataset to "${nextName}"`
+          : nextArchived !== Boolean(record.archived)
+            ? (nextArchived ? 'Archived dataset' : 'Unarchived dataset')
+            : `Updated dataset to v${record.version + 1}`;
+
+      nextHistory.unshift({
+        id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: now,
+        action: req.body?.historyAction || 'dataset_updated',
+        summary: histNote,
+        version: record.version + 1,
+        actor: req.user.email || req.user.id,
+      });
+      if (nextHistory.length > MAX_DATASET_HISTORY) {
+        nextHistory.length = MAX_DATASET_HISTORY;
       }
 
       const updated = {
         ...record,
         name: nextName,
+        semester: nextSemester,
+        archived: nextArchived,
+        isDraft: nextIsDraft,
         version: record.version + 1,
         tables: nextTables,
         audit: nextAudit,
-        updatedAt: new Date().toISOString(),
+        history: nextHistory,
+        revisions: nextRevisions,
+        updatedAt: now,
       };
       await store.set('datasets', record.id, updated);
       const summary = summarizeDatasetRecord(updated);
@@ -378,6 +467,80 @@ export function createDatasetsRouter({ store, config }) {
       res.json({
         dataset: summary,
         audit: updated.audit,
+        history: updated.history,
+        revisions: updated.revisions.map(summarizeRevisionEntry),
+      });
+    }),
+  );
+
+  router.post(
+    '/:id/restore',
+    auth,
+    asyncHandler(async (req, res) => {
+      const record = await store.get('datasets', req.params.id);
+      assertOwner(record, req.user.id, 'Dataset');
+
+      const targetVer = parseStrictInt(req.body?.version);
+      if (!targetVer.ok || targetVer.value < 1) {
+        throw new AppError(400, 'INVALID_VERSION', 'version must be a positive integer >= 1');
+      }
+      const revisions = Array.isArray(record.revisions) ? [...record.revisions] : [];
+      const found = revisions.find((r) => Number(r.version) === targetVer.value);
+      if (!found || !found.tables) {
+        throw new AppError(404, 'REVISION_NOT_FOUND', `Revision v${targetVer.value} not found`);
+      }
+
+      const now = new Date().toISOString();
+      // Preserve current state as a revision before restoring
+      revisions.unshift({
+        version: record.version,
+        savedAt: record.updatedAt || now,
+        note: `Backup before restoring v${targetVer.value}`,
+        tables: record.tables,
+      });
+      if (revisions.length > MAX_DATASET_REVISIONS) {
+        revisions.length = MAX_DATASET_REVISIONS;
+      }
+
+      const ingested = normalizeJsonPayload({ tables: found.tables });
+      const audit = auditAndCleanDataset(ingested, { autoClean: false });
+      const { tables, ...auditMeta } = audit;
+
+      const nextHistory = Array.isArray(record.history) ? [...record.history] : [];
+      nextHistory.unshift({
+        id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: now,
+        action: 'version_restored',
+        summary: `Restored dataset from v${targetVer.value}`,
+        version: record.version + 1,
+        actor: req.user.email || req.user.id,
+      });
+      if (nextHistory.length > MAX_DATASET_HISTORY) {
+        nextHistory.length = MAX_DATASET_HISTORY;
+      }
+
+      const updated = {
+        ...record,
+        version: record.version + 1,
+        tables,
+        audit: auditMeta,
+        isDraft: !audit.isClean,
+        revisions,
+        history: nextHistory,
+        updatedAt: now,
+      };
+      await store.set('datasets', record.id, updated);
+      const summary = summarizeDatasetRecord(updated);
+      await store.setOwnerSummary('datasets', req.user.id, record.id, summary);
+
+      res.json({
+        dataset: {
+          ...summary,
+          tables: updated.tables,
+          audit: updated.audit,
+          history: updated.history,
+          revisions: updated.revisions.map(summarizeRevisionEntry),
+        },
       });
     }),
   );
