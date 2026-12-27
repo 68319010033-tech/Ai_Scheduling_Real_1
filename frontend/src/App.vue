@@ -166,7 +166,6 @@ function focusNewPageDestination() {
 
 function handleSidebarNavigate(fromMobile) {
   if (fromMobile) {
-    pendingPostNavFocus = true
     closeMobileDrawer(false)
   }
 }
@@ -200,13 +199,13 @@ async function handleLogout(triggerEl) {
 }
 
 watch(
-  () => route.fullPath,
-  () => {
+  () => route.path,
+  (newPath, oldPath) => {
     if (mobileDrawerOpen.value) {
       closeMobileDrawer(false)
     }
-    if (pendingPostNavFocus) {
-      pendingPostNavFocus = false
+    if (oldPath && newPath !== oldPath) {
+      // Ensure keyboard & screen-reader focus lands on the new page heading without jumping scroll
       focusNewPageDestination()
     }
   },

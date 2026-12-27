@@ -1,30 +1,39 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import {
   Activity,
+  AlertTriangle,
   ArrowRight,
   BookOpen,
   CalendarDays,
   CheckCircle2,
-  Circle,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
+  Database,
   Download,
+  FileCheck2,
   FileJson,
+  FolderOpen,
   RefreshCw,
   Save,
-  Sparkles,
   Tag,
   Upload,
   Wifi,
   WifiOff,
 } from 'lucide-vue-next'
+import ActionModal from '../components/ActionModal.vue'
 import { checkBackendHealth } from '../lib/api'
 import { triggerDownloadBlob } from '../lib/csv'
 import { tr } from '../lib/preferences'
 import { TABLE_SCHEMAS } from '../lib/schema'
+import { formatBackupError } from '../lib/uploadErrors'
+import { SAMPLE_CATALOG } from '../mocks/sampleDataset'
 import { useDatasetStore } from '../stores/dataset'
 import { useScheduleStore } from '../stores/schedule'
 
+const router = useRouter()
 const dataset = useDatasetStore()
 const schedule = useScheduleStore()
 
@@ -32,147 +41,89 @@ const healthStatus = ref('checking') // 'checking' | 'ready' | 'attention' | 'un
 const healthLatency = ref(null)
 const healthAdapter = ref('')
 const termInput = ref(dataset.workspaceLabel)
+const termSavedNotice = ref(false)
+const showAdvanced = ref(false)
+const showSamples = ref(false)
+const loadingSample = ref(false)
 const backupInputRef = ref(null)
 const modalRef = ref(null)
 const backupNotice = ref({ type: '', text: '' })
+
+// 3 clear contextual dashboard states: 'new' | 'in_progress' | 'completed'
+const dashboardState = computed(() => {
+  if (!dataset.hasAnyData) return 'new'
+  if (schedule.hasValidResult) return 'completed'
+  return 'in_progress'
+})
+
+const validationErrorCount = computed(() =>
+  dataset.validationState?.status === 'issues' ? dataset.validationState.errors?.length || 0 : 0,
+)
 
 const readinessPercent = computed(() =>
   Math.round((dataset.loadedCount / TABLE_SCHEMAS.length) * 100),
 )
 
-const nextStepAction = computed(() => {
-  if (schedule.hasValidResult) {
-    return {
-      to: '/timetable',
-      badge: tr(`พร้อมเปิดดูตาราง • ${schedule.activeSchedule.status}`, `Schedule Ready • ${schedule.activeSchedule.status}`),
-      title: tr('ตารางสอนจัดเสร็จแล้ว พร้อมเปิดดู ปรับแก้ และส่งออกเอกสาร', 'Schedule generated — inspect, edit, or export'),
-      desc: tr(
-        `จัดวางแล้ว ${schedule.activeSchedule.entries.length} ช่วงเรียน • ละเมิด Hard ${schedule.activeSchedule.audit?.totalHardViolations ?? 0} ข้อ • Seed ${schedule.activeSchedule.seed}`,
-        `${schedule.activeSchedule.entries.length} blocks placed • ${schedule.activeSchedule.audit?.totalHardViolations ?? 0} hard violations • Seed ${schedule.activeSchedule.seed}`,
-      ),
-      cta: tr('เปิดดูตารางสอน', 'Open Timetable'),
-    }
-  }
+const inProgressSummary = computed(() => {
   if (!dataset.allTablesLoaded) {
     return {
-      to: '/upload',
-      badge: tr(`ขั้นตอนที่ 1 • นำเข้าแล้ว ${dataset.loadedCount}/9 ตาราง`, `Step 1 • ${dataset.loadedCount}/9 tables loaded`),
-      title: dataset.hasAnyData
-        ? tr('อัปโหลดตารางที่เหลือให้ครบ 9 ตาราง', 'Upload the remaining tables to reach 9/9')
-        : tr('เริ่มต้นนำเข้าไฟล์ Excel 9 ชีต หรือ CSV 9 ไฟล์', 'Start by importing your 9-sheet Excel or 9 CSV files'),
-      desc: tr(
-        'รองรับการลากวางไฟล์ .xlsx รวม 9 ชีตไฟล์เดียว หรือแยกไฟล์ .csv 9 ไฟล์ พร้อมตรวจหัวคอลัมน์อัตโนมัติ',
-        'Drop a single 9-sheet .xlsx workbook or 9 individual .csv files with automatic header detection.',
+      stepLabel: tr('ขั้นตอนที่ 1 จาก 4 · นำเข้าข้อมูล', 'Step 1 of 4 · Import data'),
+      title: tr(
+        `นำเข้าแล้ว ${dataset.loadedCount} จาก ${TABLE_SCHEMAS.length} ตาราง`,
+        `${dataset.loadedCount} of ${TABLE_SCHEMAS.length} tables imported`,
       ),
-      cta: tr('ไปยังหน้านำเข้าข้อมูล', 'Go to Import Data'),
+      desc: tr(
+        `ยังขาดอีก ${dataset.missingTables.length} ตาราง: ${dataset.missingTables.slice(0, 3).map((t) => tr(t.labelTh, t.labelEn)).join(', ')}${dataset.missingTables.length > 3 ? ' ...' : ''}`,
+        `${dataset.missingTables.length} missing: ${dataset.missingTables.slice(0, 3).map((t) => t.key).join(', ')}${dataset.missingTables.length > 3 ? ' ...' : ''}`,
+      ),
+      to: '/upload',
+      cta: tr('นำเข้าตารางที่เหลือ', 'Import missing tables'),
+      tone: 'amber',
     }
   }
-  if (dataset.validationState.status !== 'passed') {
+  if (dataset.validationState?.status === 'issues' && validationErrorCount.value > 0) {
     return {
-      to: '/validate',
-      badge: tr('ขั้นตอนที่ 2 • พร้อมตรวจสอบข้อมูล', 'Step 2 • Ready for Validation'),
-      title: tr('ตรวจสอบความถูกต้องและแก้ข้อมูลอัตโนมัติ', 'Validate data integrity & run Safe Auto-Fix'),
-      desc: tr(
-        'ตรวจความเชื่อมโยงทั้ง 9 ตาราง ความจุห้อง รูปแบบ block_pattern และข้อมูลครู/นักศึกษาข้ามกลุ่มก่อนจัดตาราง',
-        'Verify all 9 tables, room capacities, block patterns, and teacher/student references before solving.',
+      stepLabel: tr('ขั้นตอนที่ 2 จาก 4 · ตรวจสอบข้อมูล', 'Step 2 of 4 · Validate data'),
+      title: tr(
+        `พบข้อผิดพลาด ${validationErrorCount.value} รายการที่ต้องแก้ไข`,
+        `${validationErrorCount.value} validation issue(s) need attention`,
       ),
-      cta: tr('ไปยังหน้าตรวจสอบข้อมูล', 'Go to Validate'),
+      desc: tr(
+        'ตรวจสอบและแก้ไขข้อผิดพลาดก่อนเริ่มจัดตารางสอนอัตโนมัติ',
+        'Review and resolve these issues before generating your timetable.',
+      ),
+      to: '/validate',
+      cta: tr('แก้ไขข้อผิดพลาด', 'Fix issues'),
+      tone: 'red',
+    }
+  }
+  if (dataset.validationState?.status !== 'passed') {
+    return {
+      stepLabel: tr('ขั้นตอนที่ 2 จาก 4 · ตรวจสอบข้อมูล', 'Step 2 of 4 · Validate data'),
+      title: tr('นำเข้าครบ 9 ตารางแล้ว พร้อมตรวจสอบความถูกต้อง', 'All 9 tables imported — ready to validate'),
+      desc: tr(
+        `รวม ${dataset.summaryCounts.sections.toLocaleString()} ตอนเรียน (${dataset.summaryCounts.totalWeeklyPeriods.toLocaleString()} คาบ/สัปดาห์) ตรวจสอบข้อมูลก่อนจัดตาราง`,
+        `${dataset.summaryCounts.sections.toLocaleString()} sections (${dataset.summaryCounts.totalWeeklyPeriods.toLocaleString()} periods/week). Validate before generating.`,
+      ),
+      to: '/validate',
+      cta: tr('ตรวจสอบข้อมูล', 'Validate data'),
+      tone: 'emerald',
     }
   }
   return {
-    to: '/generate',
-    badge: tr('ขั้นตอนที่ 3 • ข้อมูลผ่านการตรวจสอบแล้ว', 'Step 3 • Data Validated'),
-    title: tr('พร้อมเริ่มจัดตารางสอนตามเงื่อนไข H1–H12 & S1–S3', 'Ready to generate schedule under H1–H12 & S1–S3'),
+    stepLabel: tr('ขั้นตอนที่ 3 จาก 4 · จัดตารางสอน', 'Step 3 of 4 · Generate schedule'),
+    title: tr('ข้อมูลผ่านการตรวจสอบแล้ว พร้อมจัดตารางสอน', 'Data validated — ready to generate schedule'),
     desc: tr(
-      'เลือกเงื่อนไขและน้ำหนักคะแนน แล้วเริ่มจัดตารางสอนอัตโนมัติพร้อมติดตามผลแบบเรียลไทม์',
-      'Configure constraint switches and run the automated solver with live step monitoring.',
+      `${dataset.summaryCounts.sections.toLocaleString()} ตอนเรียน · ${dataset.summaryCounts.teachers} ครู · ${dataset.summaryCounts.rooms} ห้องเรียน · ${dataset.summaryCounts.groups} กลุ่มเรียน`,
+      `${dataset.summaryCounts.sections.toLocaleString()} sections · ${dataset.summaryCounts.teachers} teachers · ${dataset.summaryCounts.rooms} rooms · ${dataset.summaryCounts.groups} groups`,
     ),
-    cta: tr('ไปยังหน้าจัดตารางสอน', 'Go to Generate'),
+    to: '/generate',
+    cta: tr('เริ่มจัดตารางสอน', 'Generate schedule'),
+    tone: 'emerald',
   }
 })
 
-const metrics = computed(() => [
-  {
-    label: tr('ตารางข้อมูลพร้อมใช้', 'Ready Tables'),
-    value: `${dataset.loadedCount}/9`,
-    hint: dataset.allTablesLoaded
-      ? tr('ครบทั้ง 9 ตารางแล้ว', 'All 9 tables loaded')
-      : tr(`ยังขาดอีก ${dataset.missingTables.length} ตาราง`, `${dataset.missingTables.length} tables missing`),
-  },
-  {
-    label: tr('ตอนเรียนที่ต้องจัด', 'Sections'),
-    value: dataset.summaryCounts.sections.toLocaleString(),
-    hint: tr(
-      `รวม ${dataset.summaryCounts.totalWeeklyPeriods.toLocaleString()} คาบ/สัปดาห์`,
-      `${dataset.summaryCounts.totalWeeklyPeriods.toLocaleString()} total periods/week`,
-    ),
-  },
-  {
-    label: tr('ครู • ห้อง • กลุ่มเรียน', 'Teachers • Rooms • Groups'),
-    value: `${dataset.summaryCounts.teachers} / ${dataset.summaryCounts.rooms} / ${dataset.summaryCounts.groups}`,
-    hint: tr(
-      `รายวิชา ${dataset.summaryCounts.subjects} วิชา`,
-      `${dataset.summaryCounts.subjects} subjects`,
-    ),
-  },
-  {
-    label: tr('นักศึกษา • ข้ามกลุ่ม (H4)', 'Students • Retakes (H4)'),
-    value: dataset.summaryCounts.students.toLocaleString(),
-    hint: tr(
-      `ลงทะเบียนข้ามกลุ่ม ${dataset.summaryCounts.extraEnrollments} รายการ`,
-      `${dataset.summaryCounts.extraEnrollments} cross-group enrollments`,
-    ),
-  },
-])
-
-const workflowSteps = computed(() => [
-  {
-    num: 1,
-    to: '/upload',
-    title: tr('นำเข้าข้อมูล 9 ตาราง (XLSX / CSV)', 'Import 9 Tables (XLSX / CSV)'),
-    desc: tr('อัปโหลดไฟล์ Excel 9 ชีตหรือแยก CSV 9 ไฟล์ หรือโหลดชุดตัวอย่าง', 'Drop 9-sheet Excel, 9 CSVs, or load sample dataset'),
-    status: dataset.allTablesLoaded ? 'done' : 'current',
-  },
-  {
-    num: 2,
-    to: '/validate',
-    title: tr('ตรวจสอบและแก้ไขข้อมูล (Safe Auto-Fix)', 'Validate & Safe Auto-Fix'),
-    desc: tr('ตรวจความครบถ้วน FK/ความจุ/รูปแบบคาบ แก้อัตโนมัติแบบปลอดภัยพร้อม Undo', 'Audit references, capacities, block patterns, and auto-fix safely'),
-    status:
-      dataset.validationState.status === 'passed'
-        ? 'done'
-        : dataset.allTablesLoaded
-          ? 'current'
-          : 'pending',
-  },
-  {
-    num: 3,
-    to: '/generate',
-    title: tr('จัดตารางสอนอัตโนมัติ (H1–H12, S1–S3)', 'Generate Schedule (H1–H12, S1–S3)'),
-    desc: tr('รันตัวจัดตารางพร้อมตรวจความพร้อมล่วงหน้าและดูสถานะสด 6 ขั้นตอน', 'Run solver with proactive capacity checks and 6-step live monitor'),
-    status: schedule.hasValidResult ? 'done' : dataset.validationState.status === 'passed' ? 'current' : 'pending',
-  },
-  {
-    num: 4,
-    to: '/timetable',
-    title: tr('ดูตารางและปรับแก้แบบโต้ตอบ', 'Inspect & Edit Timetable'),
-    desc: tr('สลับโหมดสี/ทางการ ลากย้าย-แยก-รวมคาบ และบันทึกภาพ PNG', 'Colorful/formal modes, drag/split/merge blocks, and PNG snapshot'),
-    status: schedule.hasValidResult ? 'current' : 'pending',
-  },
-  {
-    num: 5,
-    to: '/export',
-    title: tr('ส่งออกเอกสาร (CSV, Excel, PDF, ZIP)', 'Export Deliverables (CSV, Excel, PDF, ZIP)'),
-    desc: tr('ดาวน์โหลด CSV ตาม README, Excel แยกชีต, PDF A4 และชุดข้อมูลสะอาด', 'Download README CSV, multi-sheet Excel, A4 PDF, and cleaned ZIP'),
-    status: schedule.hasValidResult ? 'current' : 'pending',
-  },
-])
-
-function statusBadgeLabel(status) {
-  if (status === 'done') return tr('เสร็จแล้ว', 'Done')
-  if (status === 'current') return tr('ขั้นถัดไป', 'Next')
-  return tr('รอดำเนินการ', 'Pending')
-}
+const recentSavedDatasets = computed(() => (dataset.savedDatasets || []).slice(0, 3))
 
 async function refreshHealth() {
   healthStatus.value = 'checking'
@@ -184,27 +135,40 @@ async function refreshHealth() {
 
 function saveTermLabel() {
   dataset.setWorkspaceLabel(termInput.value)
-  modalRef.value?.notify(
-    tr('บันทึกชื่อภาคเรียน/พื้นที่ทำงานเรียบร้อยแล้ว', 'Workspace term label updated.'),
-    { title: tr('บันทึกแล้ว', 'Saved'), tone: 'primary' },
-  )
+  termSavedNotice.value = true
+  setTimeout(() => {
+    termSavedNotice.value = false
+  }, 3000)
+}
+
+async function handleLoadSample(sampleId) {
+  loadingSample.value = true
+  try {
+    await dataset.loadSampleById(sampleId)
+    showSamples.value = false
+    router.push('/validate')
+  } finally {
+    loadingSample.value = false
+  }
+}
+
+async function handleOpenSavedDataset(item) {
+  const ok = await dataset.loadSavedSnapshot(item)
+  if (ok) {
+    schedule.clearActiveSchedule()
+    router.push('/validate')
+  }
 }
 
 function exportInputBackup() {
-  if (!dataset.hasAnyData) {
-    modalRef.value?.notify(
-      tr('ยังไม่มีข้อมูลนำเข้าให้สำรอง กรุณานำเข้าข้อมูลก่อน', 'No input dataset loaded yet to export.'),
-      { title: tr('ยังไม่มีข้อมูล', 'No Data'), tone: 'info' },
-    )
-    return
-  }
+  if (!dataset.hasAnyData) return
   const payload = dataset.buildInputBackupPayload()
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' })
   const stamp = new Date().toISOString().slice(0, 10)
   triggerDownloadBlob(blob, `vocational-input-backup-${stamp}.json`)
   backupNotice.value = {
     type: 'success',
-    text: tr('ส่งออกไฟล์สำรองชุดข้อมูลนำเข้า (JSON) เรียบร้อยแล้ว', 'Exported input dataset JSON backup.'),
+    text: tr('ส่งออกไฟล์สำรองข้อมูล (JSON) เรียบร้อยแล้ว', 'Input JSON backup exported.'),
   }
 }
 
@@ -215,11 +179,11 @@ async function handleRestoreBackup(event) {
 
   const ok = await modalRef.value?.ask(
     tr(
-      `ต้องการกู้คืนชุดข้อมูลจากไฟล์ '${file.name}' ใช่หรือไม่? (หากไฟล์เสียหาย ข้อมูลเดิมจะยังคงอยู่ไม่สูญหาย)`,
-      `Restore input dataset from '${file.name}'? (If corrupt, existing data remains intact.)`,
+      `ต้องการกู้คืนชุดข้อมูลจากไฟล์ '${file.name}' ใช่หรือไม่? (หากไฟล์ไม่ถูกต้อง ข้อมูลเดิมจะยังคงอยู่)`,
+      `Restore dataset from '${file.name}'? Existing data remains safe if the file is invalid.`,
     ),
-    tr('ยืนยันกู้คืนข้อมูล', 'Restore Backup'),
-    { title: tr('ยืนยันการกู้คืนชุดข้อมูลนำเข้า', 'Confirm Input Backup Restore'), tone: 'primary' },
+    tr('กู้คืนข้อมูล', 'Restore'),
+    { title: tr('ยืนยันการกู้คืนข้อมูล', 'Confirm Backup Restore'), tone: 'primary' },
   )
   if (!ok) return
 
@@ -229,275 +193,358 @@ async function handleRestoreBackup(event) {
     backupNotice.value = {
       type: 'success',
       text: tr(
-        `กู้คืนข้อมูลสำเร็จ (${res.restoredTables} ตาราง) กรุณาไปที่หน้าตรวจสอบข้อมูลเพื่อยืนยันความถูกต้อง`,
-        `Restored ${res.restoredTables} tables successfully. Please revalidate in Validate.`,
+        `กู้คืนข้อมูลสำเร็จ ${res.restoredTables} ตาราง`,
+        `Restored ${res.restoredTables} table(s) successfully.`,
       ),
     }
   } catch (err) {
     backupNotice.value = {
       type: 'error',
-      text: err?.message || tr('ไม่สามารถกู้คืนไฟล์สำรองได้', 'Unable to restore backup file.'),
+      text: formatBackupError(err),
     }
   }
 }
 
 onMounted(() => {
   dataset.hydrateForAccount()
+  schedule.hydrateForAccount()
+  dataset.refreshBackendDatasets()
   termInput.value = dataset.workspaceLabel
   refreshHealth()
 })
 </script>
 
 <template>
-  <div class="workspace space-y-6">
-    <!-- Top Header -->
-    <header class="flex flex-wrap items-start justify-between gap-4">
-      <div>
-        <p class="section-label">{{ tr('WORKSPACE • ภาพรวมระบบจัดตารางสอน', 'WORKSPACE • SCHEDULING OVERVIEW') }}</p>
-        <h1 class="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">
-          {{ tr('ระบบจัดตารางเรียนตารางสอน วิทยาลัยอาชีวศึกษา', 'Vocational AI Scheduler') }}
-        </h1>
-        <p class="mt-1 max-w-3xl text-sm text-slate-600">
-          {{ tr(`พื้นที่ทำงานปัจจุบัน: ${dataset.workspaceLabel}`, `Active Workspace: ${dataset.workspaceLabel}`) }}
-          <span v-if="dataset.datasetName" class="font-semibold text-primary-700"> • {{ dataset.datasetName }}</span>
-        </p>
-      </div>
+  <div class="workspace mx-auto max-w-4xl space-y-6">
+    <!-- Clean Page Header -->
+    <header class="space-y-1">
+      <h1 class="text-2xl font-bold tracking-tight text-primary-900">
+        {{ tr('ภาพรวมการจัดตาราง', 'Scheduling Overview') }}
+      </h1>
+      <p class="text-sm text-slate-600">
+        {{ dataset.workspaceLabel }}
+        <span v-if="dataset.datasetName" class="font-medium text-primary-700"> · {{ dataset.datasetName }}</span>
+      </p>
     </header>
 
-    <!-- Next-Step Continue Hero Banner -->
-    <section class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-950 via-emerald-900 to-teal-700 p-6 text-white shadow-lg sm:p-8">
-      <CalendarDays class="pointer-events-none absolute -right-8 -top-8 size-56 text-white/10" aria-hidden="true" />
-      <div class="relative z-10 max-w-2xl">
-        <span class="status-chip bg-white/15 text-emerald-100">
-          <Sparkles class="size-3.5" />
-          <span>{{ nextStepAction.badge }}</span>
-        </span>
-        <h2 class="mt-3 text-2xl font-bold !text-white sm:text-3xl">
-          {{ nextStepAction.title }}
+    <!-- =====================================================================
+         STATE A — NEW USER (No data imported yet; zero clutter, zero empty stats)
+         ===================================================================== -->
+    <section v-if="dashboardState === 'new'" class="card space-y-5 p-6 sm:p-8">
+      <div class="space-y-2">
+        <h2 class="text-xl font-bold text-slate-900">
+          {{ tr('เริ่มต้นจัดตารางเรียนตารางสอน', 'Start building your timetable') }}
         </h2>
-        <p class="mt-2 text-sm text-emerald-100">
-          {{ nextStepAction.desc }}
+        <p class="max-w-xl text-sm text-slate-600">
+          {{
+            tr(
+              'นำเข้าไฟล์ข้อมูล 9 ตาราง (Excel, CSV หรือ ZIP) จากนั้นตรวจสอบความถูกต้อง จัดตารางอัตโนมัติ และส่งออกเอกสารพร้อมใช้งาน',
+              'Import your 9 scheduling tables (Excel, CSV, or ZIP), validate data, generate conflict-free timetables, and export documents.',
+            )
+          }}
         </p>
-        <div class="mt-6 flex flex-wrap gap-3">
-          <RouterLink
-            :to="nextStepAction.to"
-            class="hero-primary-btn inline-flex min-h-11 items-center gap-2 rounded-xl bg-white px-5 py-2.5 text-sm font-bold text-emerald-950 shadow-sm transition-colors hover:bg-emerald-50"
-          >
-            <span>{{ nextStepAction.cta }}</span>
-            <ArrowRight class="size-4" />
-          </RouterLink>
-          <RouterLink
-            to="/guide"
-            class="inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/25 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-white/20"
-          >
-            <BookOpen class="size-4" />
-            <span>{{ tr('คู่มือและเทมเพลต 9 ตาราง', '9-Table Guide & Templates') }}</span>
-          </RouterLink>
-        </div>
+      </div>
+
+      <!-- Concise 4-step path text -->
+      <ol class="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-600">
+        <li class="rounded-lg bg-emerald-50 px-2.5 py-1 font-semibold text-primary-800">
+          {{ tr('1. นำเข้าข้อมูล', '1. Import') }}
+        </li>
+        <li aria-hidden="true" class="text-slate-400">→</li>
+        <li class="rounded-lg bg-slate-100 px-2.5 py-1">{{ tr('2. ตรวจสอบ', '2. Validate') }}</li>
+        <li aria-hidden="true" class="text-slate-400">→</li>
+        <li class="rounded-lg bg-slate-100 px-2.5 py-1">{{ tr('3. จัดตาราง', '3. Generate') }}</li>
+        <li aria-hidden="true" class="text-slate-400">→</li>
+        <li class="rounded-lg bg-slate-100 px-2.5 py-1">{{ tr('4. ส่งออก', '4. Export') }}</li>
+      </ol>
+
+      <!-- Single clear primary CTA + secondary template download -->
+      <div class="flex flex-wrap items-center gap-3 pt-1">
+        <RouterLink to="/upload" class="btn min-h-11 px-5">
+          <Upload class="size-4" aria-hidden="true" />
+          <span>{{ tr('นำเข้าข้อมูล', 'Import data') }}</span>
+          <ArrowRight class="size-4" aria-hidden="true" />
+        </RouterLink>
+        <RouterLink to="/guide" class="btn-ghost min-h-11 px-4">
+          <BookOpen class="size-4" aria-hidden="true" />
+          <span>{{ tr('ดาวน์โหลดเทมเพลตและคู่มือ', 'Templates & guide') }}</span>
+        </RouterLink>
+        <button
+          type="button"
+          class="btn-ghost min-h-11 px-4 text-xs"
+          :aria-expanded="showSamples"
+          @click="showSamples = !showSamples"
+        >
+          <span>{{ tr('ทดลองด้วยข้อมูลตัวอย่าง', 'Try sample data') }}</span>
+          <ChevronUp v-if="showSamples" class="size-4" aria-hidden="true" />
+          <ChevronDown v-else class="size-4" aria-hidden="true" />
+        </button>
+      </div>
+
+      <div v-if="showSamples" class="grid gap-2.5 border-t border-slate-200 pt-4 sm:grid-cols-2">
+        <button
+          v-for="sample in SAMPLE_CATALOG"
+          :key="sample.id"
+          type="button"
+          class="cursor-pointer rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-left transition-colors hover:border-primary-600 hover:bg-emerald-50"
+          :disabled="loadingSample"
+          @click="handleLoadSample(sample.id)"
+        >
+          <span class="block text-sm font-bold text-slate-900">{{ tr(sample.labelTh, sample.labelEn) }}</span>
+          <span class="mt-0.5 block text-xs text-slate-600">{{ tr(sample.descTh, sample.descEn) }}</span>
+        </button>
       </div>
     </section>
 
-    <!-- 4-Column KPI Grid -->
-    <section class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <article v-for="item in metrics" :key="item.label" class="metric">
-        <p class="text-xs font-semibold text-slate-500">{{ item.label }}</p>
-        <p class="metric-value text-primary-900">{{ item.value }}</p>
-        <p class="mt-1 text-xs text-slate-500">{{ item.hint }}</p>
-      </article>
-    </section>
-
-    <!-- 9-Table Readiness + Guided Workflow Steps -->
-    <section class="grid gap-5 xl:grid-cols-[1.15fr_1fr]">
-      <!-- 9-Table Readiness Checklist -->
-      <article class="card space-y-4">
-        <div class="flex items-center justify-between gap-2">
-          <div>
-            <p class="section-label">{{ tr('สถานะชุดข้อมูล 9 ตาราง', '9-TABLE READINESS') }}</p>
-            <h2 class="mt-0.5 text-lg font-bold">{{ tr('ความพร้อมของข้อมูลนำเข้า', 'Input Tables Status') }}</h2>
+    <!-- =====================================================================
+         STATE B — WORK IN PROGRESS (Data exists, schedule not yet generated)
+         ===================================================================== -->
+    <template v-else-if="dashboardState === 'in_progress'">
+      <section class="card space-y-4 p-6">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="space-y-1">
+            <p class="text-xs font-semibold text-primary-700">{{ inProgressSummary.stepLabel }}</p>
+            <h2 class="text-xl font-bold text-slate-900">{{ inProgressSummary.title }}</h2>
+            <p class="text-sm text-slate-600">{{ inProgressSummary.desc }}</p>
           </div>
-          <span class="status-chip bg-emerald-50 text-primary-700 tabular-nums">{{ readinessPercent }}%</span>
+          <span class="rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold tabular-nums text-primary-800">
+            {{ readinessPercent }}%
+          </span>
         </div>
 
-        <div class="h-2.5 overflow-hidden rounded-full bg-slate-100">
-          <div
-            class="h-full rounded-full bg-primary-600 transition-all duration-300"
-            :style="{ width: `${readinessPercent}%` }"
-          />
+        <div
+          class="h-2 overflow-hidden rounded-full bg-slate-200"
+          role="progressbar"
+          aria-valuemin="0"
+          :aria-valuemax="TABLE_SCHEMAS.length"
+          :aria-valuenow="dataset.loadedCount"
+          :aria-label="tr('ความคืบหน้าการนำเข้าข้อมูล', 'Dataset progress')"
+        >
+          <div class="h-full rounded-full bg-primary-700 transition-all" :style="{ width: `${readinessPercent}%` }" />
         </div>
 
-        <ul class="grid gap-2 sm:grid-cols-2">
-          <li
-            v-for="schema in TABLE_SCHEMAS"
-            :key="schema.key"
-            class="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs"
-            :class="
-              dataset.tables[schema.key]?.loaded
-                ? 'border-emerald-200 bg-emerald-50'
-                : 'border-slate-200 bg-slate-50'
-            "
-          >
-            <div class="flex min-w-0 items-center gap-2">
-              <CheckCircle2 v-if="dataset.tables[schema.key]?.loaded" class="size-4 shrink-0 text-primary-600" />
-              <Circle v-else class="size-4 shrink-0 text-slate-400" />
-              <span class="truncate font-semibold text-slate-800">{{ schema.key }}</span>
-            </div>
-            <span class="shrink-0 tabular-nums font-medium text-slate-600">
-              {{
-                dataset.tables[schema.key]?.loaded
-                  ? tr(`${dataset.tables[schema.key].rows.length} แถว`, `${dataset.tables[schema.key].rows.length} rows`)
-                  : tr('ยังไม่นำเข้า', 'Missing')
-              }}
-            </span>
-          </li>
-        </ul>
-
-        <div class="flex justify-end pt-1">
-          <RouterLink to="/upload" class="text-xs font-semibold text-primary-700 hover:underline">
-            {{ tr('จัดการการนำเข้าไฟล์ทั้งหมด →', 'Manage all table uploads →') }}
+        <div class="flex flex-wrap items-center gap-3 pt-1">
+          <RouterLink :to="inProgressSummary.to" class="btn min-h-11 px-5">
+            <span>{{ inProgressSummary.cta }}</span>
+            <ArrowRight class="size-4" aria-hidden="true" />
+          </RouterLink>
+          <RouterLink to="/summary" class="btn-ghost min-h-11 px-4 text-xs">
+            <Database class="size-4" aria-hidden="true" />
+            <span>{{ tr('ดูและแก้ไขข้อมูลทั้งหมด', 'Inspect all data') }}</span>
           </RouterLink>
         </div>
-      </article>
+      </section>
 
-      <!-- Guided Workflow Steps -->
-      <article class="card space-y-3">
-        <div>
-          <p class="section-label">{{ tr('ขั้นตอนการทำงาน', 'GUIDED WORKFLOW') }}</p>
-          <h2 class="mt-0.5 text-lg font-bold">{{ tr('เส้นทางการจัดตารางสอน 5 ขั้นตอน', '5-Step Scheduling Pipeline') }}</h2>
+      <!-- Compact factual counts (only shown when real data exists) -->
+      <section class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div class="metric">
+          <p class="text-xs text-slate-500">{{ tr('ตารางข้อมูล', 'Tables') }}</p>
+          <p class="mt-1 text-2xl font-bold tabular-nums text-primary-900">{{ dataset.loadedCount }}/9</p>
+        </div>
+        <div class="metric">
+          <p class="text-xs text-slate-500">{{ tr('ตอนเรียน', 'Sections') }}</p>
+          <p class="mt-1 text-2xl font-bold tabular-nums text-primary-900">{{ dataset.summaryCounts.sections.toLocaleString() }}</p>
+        </div>
+        <div class="metric">
+          <p class="text-xs text-slate-500">{{ tr('ครู / ห้องเรียน', 'Teachers / Rooms') }}</p>
+          <p class="mt-1 text-2xl font-bold tabular-nums text-primary-900">{{ dataset.summaryCounts.teachers }} / {{ dataset.summaryCounts.rooms }}</p>
+        </div>
+        <div class="metric">
+          <p class="text-xs text-slate-500">{{ tr('กลุ่มเรียน / นักศึกษา', 'Groups / Students') }}</p>
+          <p class="mt-1 text-2xl font-bold tabular-nums text-primary-900">{{ dataset.summaryCounts.groups }} / {{ dataset.summaryCounts.students.toLocaleString() }}</p>
+        </div>
+      </section>
+    </template>
+
+    <!-- =====================================================================
+         STATE C — COMPLETED SCHEDULE (Primary CTA = View Timetable)
+         ===================================================================== -->
+    <template v-else>
+      <section
+        class="card space-y-5 p-6"
+        :class="
+          schedule.activeSchedule?.audit?.totalHardViolations === 0 && !schedule.rulesChangedSinceRun
+            ? 'border-emerald-300 bg-emerald-50'
+            : 'border-amber-300 bg-amber-50'
+        "
+      >
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="flex items-start gap-3">
+            <CheckCircle2
+              v-if="schedule.activeSchedule?.audit?.totalHardViolations === 0 && !schedule.rulesChangedSinceRun"
+              class="mt-0.5 size-6 shrink-0 text-primary-700"
+              aria-hidden="true"
+            />
+            <AlertTriangle v-else class="mt-0.5 size-6 shrink-0 text-amber-700" aria-hidden="true" />
+            <div class="space-y-1">
+              <h2 class="text-xl font-bold text-slate-900">
+                {{
+                  schedule.rulesChangedSinceRun
+                    ? tr('จัดตารางแล้ว แต่มีการแก้ไขข้อมูลหรือเงื่อนไขเพิ่มเติม', 'Schedule exists, but data or rules changed')
+                    : schedule.activeSchedule?.audit?.totalHardViolations === 0
+                      ? tr('ตารางสอนพร้อมใช้งานแล้ว', 'Your timetable is ready')
+                      : tr(`จัดตารางแล้ว — พบข้อขัดแย้ง ${schedule.activeSchedule?.audit?.totalHardViolations} ข้อ`, `Schedule generated with ${schedule.activeSchedule?.audit?.totalHardViolations} conflict(s)`)
+                }}
+              </h2>
+              <p class="text-sm text-slate-700">
+                {{
+                  tr(
+                    `จัดลงตารางแล้ว ${schedule.activeSchedule.entries.length} ช่วงเรียน · คาบชน ${schedule.activeSchedule.audit?.totalHardViolations ?? 0} ข้อ · คาบว่างคั่น ${schedule.activeSchedule.audit?.metrics?.s1Gaps ?? 0} คาบ`,
+                    `${schedule.activeSchedule.entries.length} class blocks placed · ${schedule.activeSchedule.audit?.totalHardViolations ?? 0} conflicts · ${schedule.activeSchedule.audit?.metrics?.s1Gaps ?? 0} idle gaps`,
+                  )
+                }}
+              </p>
+            </div>
+          </div>
         </div>
 
-        <div class="space-y-2.5">
-          <RouterLink
-            v-for="step in workflowSteps"
-            :key="step.num"
-            :to="step.to"
-            class="flex items-start gap-3 rounded-xl border p-3.5 transition-colors"
-            :class="
-              step.status === 'current'
-                ? 'border-emerald-300 bg-emerald-50'
-                : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
-            "
-          >
-            <span
-              class="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold"
-              :class="
-                step.status === 'done'
-                  ? 'bg-primary-700 text-white'
-                  : step.status === 'current'
-                    ? 'bg-primary-600 text-white'
-                    : 'bg-slate-200 text-slate-700'
-              "
-            >
-              {{ step.num }}
-            </span>
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <p class="text-sm font-bold text-slate-800">{{ step.title }}</p>
-                <span
-                  class="status-chip text-[11px]"
-                  :class="
-                    step.status === 'done' || step.status === 'current'
-                      ? 'bg-emerald-100 text-primary-700'
-                      : 'bg-slate-100 text-slate-600'
-                  "
-                >
-                  {{ statusBadgeLabel(step.status) }}
-                </span>
-              </div>
-              <p class="mt-0.5 text-xs text-slate-600">{{ step.desc }}</p>
-            </div>
+        <!-- Clear Action Hierarchy: Primary = View Timetable, Secondary = Export / Regenerate -->
+        <div class="flex flex-wrap items-center gap-2.5">
+          <RouterLink to="/timetable" class="btn min-h-11 px-5">
+            <CalendarDays class="size-4" aria-hidden="true" />
+            <span>{{ tr('เปิดดูตารางสอน', 'View timetable') }}</span>
+            <ArrowRight class="size-4" aria-hidden="true" />
+          </RouterLink>
+          <RouterLink to="/export" class="btn-ghost min-h-11 px-4">
+            <Download class="size-4" aria-hidden="true" />
+            <span>{{ tr('ส่งออกเอกสาร', 'Export documents') }}</span>
+          </RouterLink>
+          <RouterLink to="/generate" class="btn-ghost min-h-11 px-4 text-xs">
+            <Cpu class="size-4" aria-hidden="true" />
+            <span>{{ tr('ปรับเงื่อนไข / จัดใหม่', 'Edit rules / Regenerate') }}</span>
           </RouterLink>
         </div>
-      </article>
-    </section>
+      </section>
+    </template>
 
-    <!-- Workspace Term, Backups & Service Health -->
-    <section class="grid gap-5 lg:grid-cols-3">
-      <!-- Workspace Term Label -->
-      <article class="card flex flex-col justify-between gap-4">
-        <div>
-          <div class="flex items-center gap-2">
-            <Tag class="size-4 text-primary-700" />
-            <p class="section-label">{{ tr('ภาคเรียน / พื้นที่ทำงาน', 'TERM / WORKSPACE') }}</p>
-          </div>
-          <h2 class="mt-1 text-base font-bold">{{ tr('กำหนดชื่อภาคเรียน', 'Set Workspace Term Label') }}</h2>
-          <p class="mt-1 text-xs text-slate-600">
-            {{ tr('ชื่อภาคเรียนนี้จะถูกนำไปแสดงบนหัวเอกสาร Excel และ PDF ที่ส่งออก', 'Displayed on exported Excel sheets and PDF headers.') }}
-          </p>
+    <!-- Recently Saved Datasets (Shown when available in New or In-Progress states) -->
+    <section v-if="recentSavedDatasets.length > 0 && dashboardState !== 'completed'" class="card space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <FolderOpen class="size-4 text-primary-700" aria-hidden="true" />
+          <h2 class="text-sm font-bold text-slate-900">
+            {{ tr('ชุดข้อมูลที่บันทึกล่าสุด', 'Recently saved datasets') }}
+          </h2>
         </div>
-        <form class="flex gap-2" @submit.prevent="saveTermLabel">
-          <input
-            v-model="termInput"
-            type="text"
-            :placeholder="tr('เช่น ภาคเรียนที่ 1 ปีการศึกษา 2569', 'e.g. Term 1 / 2026')"
-            class="min-h-10 min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 text-sm"
-          />
-          <button type="submit" class="btn min-h-10 px-3.5 py-2 text-xs">
-            <Save class="size-4" />
-            <span>{{ tr('บันทึก', 'Save') }}</span>
+        <RouterLink to="/upload" class="text-xs font-semibold text-primary-700 hover:underline">
+          {{ tr('ดูทั้งหมด', 'View all') }}
+        </RouterLink>
+      </div>
+      <ul class="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
+        <li
+          v-for="item in recentSavedDatasets"
+          :key="item.id"
+          class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+        >
+          <div class="min-w-0 flex-1">
+            <p class="truncate font-semibold text-slate-900">{{ item.name }}</p>
+            <p class="text-slate-500">{{ item.meta }}</p>
+          </div>
+          <button
+            type="button"
+            class="btn-ghost min-h-9 px-3 py-1 text-xs"
+            @click="handleOpenSavedDataset(item)"
+          >
+            {{ tr('เปิดใช้งาน', 'Open') }}
           </button>
-        </form>
-      </article>
+        </li>
+      </ul>
+    </section>
 
-      <!-- Input JSON Backup / Restore (Separate from Schedules, <= 20 MB) -->
-      <article class="card flex flex-col justify-between gap-4">
-        <div>
-          <div class="flex items-center gap-2">
-            <FileJson class="size-4 text-primary-700" />
-            <p class="section-label">{{ tr('สำรองข้อมูลนำเข้า (JSON)', 'INPUT BACKUP (JSON)') }}</p>
+    <!-- Academic Term Setting (Calm, single-row form with inline feedback) -->
+    <section class="card space-y-3">
+      <div class="flex items-center gap-2">
+        <Tag class="size-4 text-primary-700" aria-hidden="true" />
+        <h2 class="text-sm font-bold text-slate-900">{{ tr('ภาคเรียน / ปีการศึกษา', 'Academic Term') }}</h2>
+      </div>
+      <form class="flex flex-wrap items-center gap-2" @submit.prevent="saveTermLabel">
+        <input
+          v-model="termInput"
+          type="text"
+          :aria-label="tr('ชื่อภาคเรียนและปีการศึกษา', 'Academic term label')"
+          :placeholder="tr('เช่น ภาคเรียนที่ 1 ปีการศึกษา 2569', 'e.g. Term 1 / 2026')"
+          class="min-h-11 min-w-[220px] flex-1 rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900"
+        />
+        <button type="submit" class="btn-ghost min-h-11 px-4 text-xs">
+          <Save class="size-4" aria-hidden="true" />
+          <span>{{ tr('บันทึกชื่อภาคเรียน', 'Save term') }}</span>
+        </button>
+      </form>
+      <p v-if="termSavedNotice" role="status" aria-live="polite" class="text-xs font-medium text-primary-700">
+        {{ tr('บันทึกชื่อภาคเรียนเรียบร้อยแล้ว', 'Academic term saved.') }}
+      </p>
+    </section>
+
+    <!-- Collapsible Advanced Utilities & Service Status (Hidden from ordinary primary flow) -->
+    <section class="card space-y-3">
+      <button
+        type="button"
+        class="flex w-full cursor-pointer items-center justify-between gap-2 text-left"
+        :aria-expanded="showAdvanced"
+        @click="showAdvanced = !showAdvanced"
+      >
+        <span class="text-sm font-semibold text-slate-700">
+          {{ tr('การสำรองข้อมูลและสถานะการเชื่อมต่อระบบ', 'Backup Tools & System Status') }}
+        </span>
+        <ChevronUp v-if="showAdvanced" class="size-4 text-slate-500" aria-hidden="true" />
+        <ChevronDown v-else class="size-4 text-slate-500" aria-hidden="true" />
+      </button>
+
+      <div v-if="showAdvanced" class="grid gap-4 border-t border-slate-200 pt-4 sm:grid-cols-2">
+        <!-- JSON Backup & Restore -->
+        <div class="space-y-2.5">
+          <div class="flex items-center gap-2 text-xs font-bold text-slate-800">
+            <FileJson class="size-4 text-primary-700" aria-hidden="true" />
+            <span>{{ tr('สำรอง / กู้คืนชุดข้อมูล (JSON)', 'Input Dataset Backup (JSON)') }}</span>
           </div>
-          <h2 class="mt-1 text-base font-bold">{{ tr('สำรอง / กู้คืนชุดข้อมูลนำเข้า', 'Backup & Restore Inputs') }}</h2>
-          <p class="mt-1 text-xs text-slate-600">
-            {{ tr('แยกไฟล์สำรองชุดข้อมูลนำเข้าออกจากตารางผลลัพธ์ รองรับขนาดไม่เกิน 20 MB', 'Input JSON is stored separately from generated schedules (max 20 MB).') }}
+          <p class="text-xs text-slate-600">
+            {{ tr('สำรองชุดข้อมูลนำเข้าไว้ในเครื่อง หรือกู้คืนจากไฟล์ที่เคยบันทึกไว้ (ไม่เกิน 20 MB)', 'Save or restore your input tables as a local JSON file (up to 20 MB).') }}
           </p>
           <p
             v-if="backupNotice.text"
             :role="backupNotice.type === 'error' ? 'alert' : 'status'"
             aria-live="polite"
-            class="mt-2 rounded-lg px-2.5 py-1.5 text-xs font-medium"
-            :class="backupNotice.type === 'error' ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-800'"
+            class="rounded-lg border px-2.5 py-1.5 text-xs font-medium"
+            :class="backupNotice.type === 'error' ? 'border-red-200 bg-red-50 text-red-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'"
           >
             {{ backupNotice.text }}
           </p>
-        </div>
-
-        <div class="flex flex-wrap gap-2">
-          <button
-            type="button"
-            class="btn-ghost min-h-10 flex-1 px-3 py-2 text-xs"
-            :disabled="!dataset.hasAnyData"
-            @click="exportInputBackup"
-          >
-            <Download class="size-4" />
-            <span>{{ tr('ส่งออก JSON', 'Export JSON') }}</span>
-          </button>
-          <button
-            type="button"
-            class="btn-ghost min-h-10 flex-1 px-3 py-2 text-xs"
-            @click="backupInputRef?.click()"
-          >
-            <Upload class="size-4" />
-            <span>{{ tr('กู้คืน JSON', 'Restore JSON') }}</span>
-          </button>
-          <input
-            ref="backupInputRef"
-            type="file"
-            accept=".json,application/json"
-            class="hidden"
-            @change="handleRestoreBackup"
-          />
-        </div>
-      </article>
-
-      <!-- Backend Service Health (/api/health) -->
-      <article class="card flex flex-col justify-between gap-4">
-        <div>
-          <div class="flex items-center gap-2">
-            <Activity class="size-4 text-primary-700" />
-            <p class="section-label">{{ tr('สถานะเซิร์ฟเวอร์', 'SERVICE HEALTH') }}</p>
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="btn-ghost min-h-10 px-3 py-1.5 text-xs"
+              :disabled="!dataset.hasAnyData"
+              @click="exportInputBackup"
+            >
+              <Download class="size-3.5" aria-hidden="true" />
+              <span>{{ tr('ส่งออก JSON', 'Export JSON') }}</span>
+            </button>
+            <button
+              type="button"
+              class="btn-ghost min-h-10 px-3 py-1.5 text-xs"
+              @click="backupInputRef?.click()"
+            >
+              <Upload class="size-3.5" aria-hidden="true" />
+              <span>{{ tr('กู้คืน JSON', 'Restore JSON') }}</span>
+            </button>
+            <input
+              ref="backupInputRef"
+              type="file"
+              accept=".json,application/json"
+              class="hidden"
+              @change="handleRestoreBackup"
+            />
           </div>
-          <h2 class="mt-1 text-base font-bold">{{ tr('การเชื่อมต่อ Backend (/api/health)', 'Backend Connection (/api/health)') }}</h2>
+        </div>
+
+        <!-- System Service Connection -->
+        <div class="space-y-2.5">
+          <div class="flex items-center gap-2 text-xs font-bold text-slate-800">
+            <Activity class="size-4 text-primary-700" aria-hidden="true" />
+            <span>{{ tr('สถานะการเชื่อมต่อเซิร์ฟเวอร์', 'Service Connection') }}</span>
+          </div>
           <div
-            class="mt-2 inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold"
+            class="inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold"
             :class="
               healthStatus === 'ready'
                 ? 'bg-emerald-50 text-emerald-800'
@@ -506,27 +553,28 @@ onMounted(() => {
                   : 'bg-slate-100 text-slate-700'
             "
           >
-            <Wifi v-if="healthStatus === 'ready'" class="size-3.5 text-emerald-600" />
-            <WifiOff v-else class="size-3.5 text-slate-500" />
+            <Wifi v-if="healthStatus === 'ready'" class="size-3.5 text-emerald-600" aria-hidden="true" />
+            <WifiOff v-else class="size-3.5 text-slate-500" aria-hidden="true" />
             <span>
               {{
                 healthStatus === 'ready'
-                  ? tr(`พร้อมใช้งาน (${healthAdapter || 'api'} • ${healthLatency} ms)`, `Ready (${healthAdapter || 'api'} • ${healthLatency} ms)`)
+                  ? tr(`เชื่อมต่อแล้ว (${healthLatency} มิลลิวินาที)`, `Connected (${healthLatency} ms)`)
                   : healthStatus === 'attention'
-                    ? tr('ต้องตรวจสอบเซิร์ฟเวอร์', 'Needs Attention')
+                    ? tr('ระบบกำลังตรวจสอบการเชื่อมต่อ', 'Service needs attention')
                     : healthStatus === 'checking'
                       ? tr('กำลังตรวจสอบ...', 'Checking...')
-                      : tr('ยังไม่เชื่อมต่อ (ใช้โหมด Frontend อัตโนมัติ)', 'Unavailable (Frontend Local Mode)')
+                      : tr('โหมดทำงานบนเครื่อง (ออฟไลน์)', 'Offline / local browser mode')
               }}
             </span>
           </div>
+          <div>
+            <button type="button" class="btn-ghost min-h-10 px-3 py-1.5 text-xs" @click="refreshHealth">
+              <RefreshCw class="size-3.5" :class="{ 'animate-spin': healthStatus === 'checking' }" aria-hidden="true" />
+              <span>{{ tr('ตรวจสอบอีกครั้ง', 'Recheck status') }}</span>
+            </button>
+          </div>
         </div>
-
-        <button type="button" class="btn-ghost min-h-10 w-full px-3 py-2 text-xs" @click="refreshHealth">
-          <RefreshCw class="size-4" :class="{ 'animate-spin': healthStatus === 'checking' }" />
-          <span>{{ tr('ตรวจสอบการเชื่อมต่ออีกครั้ง', 'Recheck Service Status') }}</span>
-        </button>
-      </article>
+      </div>
     </section>
 
     <ActionModal ref="modalRef" />

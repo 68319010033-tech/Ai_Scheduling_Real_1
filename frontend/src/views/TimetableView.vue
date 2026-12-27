@@ -1,14 +1,17 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { toPng } from 'html-to-image'
 import {
   ArrowRight,
   Building2,
+  Calendar,
+  CalendarDays,
   Camera,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Combine,
   Cpu,
   Download,
@@ -18,11 +21,13 @@ import {
   Printer,
   Scissors,
   Search,
+  SlidersHorizontal,
   Undo2,
   UserCheck,
   Users,
   X,
 } from 'lucide-vue-next'
+import ActionModal from '../components/ActionModal.vue'
 import SavedLibraryBar from '../components/SavedLibraryBar.vue'
 import TimetableGrid from '../components/TimetableGrid.vue'
 import WorkflowHeader from '../components/WorkflowHeader.vue'
@@ -36,6 +41,7 @@ import {
   findMergeablePartner,
   getDisplayPeriods,
   getEntryKey,
+  getFallbackPeriodTime,
   mergeTwoBlocks,
   splitBlockByOne,
 } from '../lib/timetableEdit'
@@ -47,6 +53,9 @@ const schedule = useScheduleStore()
 
 const viewMode = ref('group') // 'group' | 'teacher' | 'room' | 'student'
 const displayMode = ref('colorful') // 'colorful' | 'formal'
+const layoutMode = ref(typeof window !== 'undefined' && window.innerWidth < 768 ? 'daily' : 'weekly') // 'daily' | 'weekly'
+const selectedDay = ref('จันทร์')
+const showMoreOptions = ref(false)
 const selectedEntityId = ref('')
 const entitySearch = ref('')
 const onlyExtraStudents = ref(true)
@@ -145,6 +154,101 @@ const visibleEntries = computed(() =>
 const subjectSummary = computed(() => buildEntitySubjectSummary(visibleEntries.value))
 const totalEntityPeriods = computed(() => visibleEntries.value.reduce((sum, e) => sum + e.length, 0))
 
+const SHORT_DAY_LABELS = {
+  'จันทร์': { th: 'จ.', en: 'Mon' },
+  'อังคาร': { th: 'อ.', en: 'Tue' },
+  'พุธ': { th: 'พ.', en: 'Wed' },
+  'พฤหัสบดี': { th: 'พฤ.', en: 'Thu' },
+  'ศุกร์': { th: 'ศ.', en: 'Fri' },
+}
+
+const FULL_DAY_LABELS = {
+  'จันทร์': { th: 'วันจันทร์', en: 'Monday' },
+  'อังคาร': { th: 'วันอังคาร', en: 'Tuesday' },
+  'พุธ': { th: 'วันพุธ', en: 'Wednesday' },
+  'พฤหัสบดี': { th: 'วันพฤหัสบดี', en: 'Thursday' },
+  'ศุกร์': { th: 'วันศุกร์', en: 'Friday' },
+}
+
+function getPeriodTimeRange(startPeriod, length = 1) {
+  const getRange = (p) => {
+    for (const d of ctx.value.days) {
+      const ts = ctx.value.slotMap.get(`${d}|${p}`)
+      if (ts?.time) return ts.time
+    }
+    return getFallbackPeriodTime(p)
+  }
+  const first = String(getRange(startPeriod) || '').split(/[-–]/)[0]?.trim() || ''
+  const lastRaw = String(getRange(startPeriod + length - 1) || '').split(/[-–]/)
+  const last = (lastRaw[1] || lastRaw[0] || '').trim()
+  return first && last ? `${first} – ${last}` : getRange(startPeriod)
+}
+
+const dayEntryCounts = computed(() => {
+  const counts = {}
+  for (const d of ctx.value.days) counts[d] = 0
+  for (const e of visibleEntries.value) {
+    if (counts[e.day] !== undefined) counts[e.day] += 1
+  }
+  return counts
+})
+
+const selectedDayTimeline = computed(() => {
+  const day = selectedDay.value
+  const entries = visibleEntries.value
+    .filter((e) => e.day === day)
+    .sort((a, b) => a.start_period - b.start_period)
+
+  const morning = []
+  const afternoon = []
+  for (const entry of entries) {
+    const item = {
+      kind: 'entry',
+      key: entry.key,
+      startPeriod: entry.start_period,
+      endPeriod: entry.start_period + entry.length - 1,
+      timeRange: getPeriodTimeRange(entry.start_period, entry.length),
+      entry,
+    }
+    if (entry.start_period <= 4) morning.push(item)
+    else afternoon.push(item)
+  }
+
+  // Include blocked institutional activities (e.g. Wednesday P7-P8) cleanly
+  const blockedNotes = []
+  for (const p of displayPeriods.value) {
+    const ts = ctx.value.slotMap.get(`${day}|${p}`)
+    if (ts && !ts.isAvailable && ts.note) {
+      const prev = blockedNotes[blockedNotes.length - 1]
+      if (prev && prev.note === ts.note && prev.endPeriod === p - 1) {
+        prev.endPeriod = p
+      } else {
+        blockedNotes.push({ startPeriod: p, endPeriod: p, note: ts.note })
+      }
+    }
+  }
+  for (const b of blockedNotes) {
+    const item = {
+      kind: 'blocked',
+      key: `blocked-${day}-${b.startPeriod}`,
+      startPeriod: b.startPeriod,
+      endPeriod: b.endPeriod,
+      timeRange: getPeriodTimeRange(b.startPeriod, b.endPeriod - b.startPeriod + 1),
+      note: b.note,
+    }
+    if (b.startPeriod <= 4) morning.push(item)
+    else afternoon.push(item)
+  }
+
+  morning.sort((a, b) => a.startPeriod - b.startPeriod)
+  afternoon.sort((a, b) => a.startPeriod - b.startPeriod)
+  return { morning, afternoon }
+})
+
+const hasActiveSecondaryFilter = computed(
+  () => highlightFilter.value.kind !== 'all' || Boolean(entitySearch.value.trim()),
+)
+
 const activeCustomConstraints = computed(() =>
   (schedule.activeSchedule?.customConstraintsSnapshot || schedule.customConstraints || []).filter(
     (c) => c.enabled !== false,
@@ -218,6 +322,9 @@ function closeEntryDetail() {
 
 function beginMoveEntry(entry) {
   closeEntryDetail()
+  if (layoutMode.value === 'daily') {
+    layoutMode.value = 'weekly'
+  }
   movingEntry.value = entry
   editNotice.value = {
     type: 'info',
@@ -499,135 +606,183 @@ onMounted(() => {
     </section>
 
     <template v-else>
-      <!-- 4 View Mode Tabs + Entity Selector + Display Mode Toggle -->
-      <section class="card space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <!-- 4 View Mode Tabs -->
-          <div class="flex flex-wrap gap-1.5">
+      <!-- Compact Primary Timetable Control Bar (Mobile-first, progressive disclosure) -->
+      <section class="card space-y-3 p-4">
+        <div class="flex flex-wrap items-center gap-2">
+          <!-- Mobile Compact View Mode Select -->
+          <select
+            v-model="viewMode"
+            class="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-900 md:hidden"
+            :aria-label="tr('เลือกมุมมองตาราง', 'Select timetable view')"
+          >
+            <option value="group">{{ tr(`กลุ่มเรียน (${ctx.groups.length})`, `Groups (${ctx.groups.length})`) }}</option>
+            <option value="teacher">{{ tr(`ครูผู้สอน (${ctx.teachers.length})`, `Teachers (${ctx.teachers.length})`) }}</option>
+            <option value="room">{{ tr(`ห้องเรียน (${ctx.rooms.length})`, `Rooms (${ctx.rooms.length})`) }}</option>
+            <option value="student">{{ tr(`นักศึกษา H4 (${extraStudentCount})`, `Students H4 (${extraStudentCount})`) }}</option>
+          </select>
+
+          <!-- Desktop Segmented View Mode Tabs -->
+          <div class="hidden flex-wrap gap-1.5 md:flex">
             <button
               type="button"
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors"
+              class="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors"
               :class="viewMode === 'group' ? 'bg-primary-700 text-white' : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'"
               @click="viewMode = 'group'"
             >
-              <Users class="size-4" />
+              <Users class="size-3.5" aria-hidden="true" />
               <span>{{ tr(`กลุ่มเรียน (${ctx.groups.length})`, `Groups (${ctx.groups.length})`) }}</span>
             </button>
             <button
               type="button"
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors"
+              class="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors"
               :class="viewMode === 'teacher' ? 'bg-primary-700 text-white' : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'"
               @click="viewMode = 'teacher'"
             >
-              <UserCheck class="size-4" />
-              <span>{{ tr(`ครูผู้สอน (${ctx.teachers.length})`, `Teachers (${ctx.teachers.length})`) }}</span>
+              <UserCheck class="size-3.5" aria-hidden="true" />
+              <span>{{ tr(`ครู (${ctx.teachers.length})`, `Teachers (${ctx.teachers.length})`) }}</span>
             </button>
             <button
               type="button"
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors"
+              class="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors"
               :class="viewMode === 'room' ? 'bg-primary-700 text-white' : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'"
               @click="viewMode = 'room'"
             >
-              <Building2 class="size-4" />
-              <span>{{ tr(`ห้องเรียน (${ctx.rooms.length})`, `Rooms (${ctx.rooms.length})`) }}</span>
+              <Building2 class="size-3.5" aria-hidden="true" />
+              <span>{{ tr(`ห้อง (${ctx.rooms.length})`, `Rooms (${ctx.rooms.length})`) }}</span>
             </button>
             <button
               type="button"
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors"
+              class="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors"
               :class="viewMode === 'student' ? 'bg-primary-700 text-white' : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'"
               @click="viewMode = 'student'"
             >
-              <GraduationCap class="size-4" />
-              <span>{{ tr(`นักศึกษา ข้ามกลุ่ม H4 (${extraStudentCount})`, `Students H4 (${extraStudentCount})`) }}</span>
+              <GraduationCap class="size-3.5" aria-hidden="true" />
+              <span>{{ tr(`นักศึกษา (${extraStudentCount})`, `Students (${extraStudentCount})`) }}</span>
             </button>
           </div>
 
-          <!-- Colorful / Formal Mode Toggle -->
-          <div class="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1 text-xs font-semibold">
-            <button
-              type="button"
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors"
-              :class="displayMode === 'colorful' ? 'bg-primary-700 text-white' : 'text-slate-600 hover:text-slate-900'"
-              @click="displayMode = 'colorful'"
+          <!-- Entity Selector + Step Controls -->
+          <div class="flex min-w-[200px] flex-1 items-center gap-1.5">
+            <select
+              v-model="selectedEntityId"
+              class="min-h-11 min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-900"
+              :aria-label="tr('เลือกรายการตารางที่ต้องการดู', 'Select entity timetable')"
             >
-              <Palette class="size-3.5" />
-              <span>{{ tr('โหมดสี', 'Colorful') }}</span>
-            </button>
+              <option v-for="item in entityList" :key="item.id" :value="item.id">
+                {{ item.label }}
+              </option>
+            </select>
             <button
               type="button"
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors"
-              :class="displayMode === 'formal' ? 'bg-primary-700 text-white' : 'text-slate-600 hover:text-slate-900'"
-              @click="displayMode = 'formal'"
-            >
-              <Printer class="size-3.5" />
-              <span>{{ tr('โหมดทางการ (ขาวดำ)', 'Formal (B&W)') }}</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Entity Picker Row -->
-        <div class="flex flex-wrap items-center gap-2">
-          <div class="relative min-w-[200px] max-w-xs flex-1">
-            <Search class="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
-            <input
-              v-model="entitySearch"
-              type="search"
-              :placeholder="tr('พิมพ์ค้นหารหัสหรือชื่อ...', 'Filter by ID or name...')"
-              class="min-h-10 w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 text-xs"
-            />
-          </div>
-
-          <select
-            v-model="selectedEntityId"
-            class="min-h-10 min-w-[240px] flex-1 rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold"
-            :aria-label="tr('เลือกรายการตารางที่ต้องการดู', 'Select entity timetable')"
-          >
-            <option v-for="item in entityList" :key="item.id" :value="item.id">
-              {{ item.label }}
-            </option>
-          </select>
-
-          <div class="flex items-center gap-1">
-            <button
-              type="button"
-              class="btn-ghost min-h-10 px-2.5 py-1.5"
+              class="btn-ghost min-h-11 px-2.5 py-1.5"
               :disabled="entityList.length <= 1"
               :aria-label="tr('รายการก่อนหน้า', 'Previous entity')"
               @click="stepEntity(-1)"
             >
-              <ChevronLeft class="size-4" />
+              <ChevronLeft class="size-4" aria-hidden="true" />
             </button>
             <button
               type="button"
-              class="btn-ghost min-h-10 px-2.5 py-1.5"
+              class="btn-ghost min-h-11 px-2.5 py-1.5"
               :disabled="entityList.length <= 1"
               :aria-label="tr('รายการถัดไป', 'Next entity')"
               @click="stepEntity(1)"
             >
-              <ChevronRight class="size-4" />
+              <ChevronRight class="size-4" aria-hidden="true" />
             </button>
           </div>
 
-          <label
-            v-if="viewMode === 'student'"
-            class="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-primary-900"
-          >
-            <input v-model="onlyExtraStudents" type="checkbox" />
-            <span>{{ tr(`เฉพาะ นศ. ลงข้ามกลุ่ม (${extraStudentCount} คน)`, `Cross-group only (${extraStudentCount})`) }}</span>
-          </label>
+          <!-- Daily / Weekly Switch + More Options Toggle -->
+          <div class="flex items-center gap-1.5">
+            <div class="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1 text-xs font-semibold">
+              <button
+                type="button"
+                class="inline-flex min-h-9 cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 transition-colors"
+                :class="layoutMode === 'daily' ? 'bg-primary-700 text-white' : 'text-slate-600 hover:text-slate-900'"
+                @click="layoutMode = 'daily'"
+              >
+                <Calendar class="size-3.5" aria-hidden="true" />
+                <span>{{ tr('รายวัน', 'Daily') }}</span>
+              </button>
+              <button
+                type="button"
+                class="inline-flex min-h-9 cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 transition-colors"
+                :class="layoutMode === 'weekly' ? 'bg-primary-700 text-white' : 'text-slate-600 hover:text-slate-900'"
+                @click="layoutMode = 'weekly'"
+              >
+                <CalendarDays class="size-3.5" aria-hidden="true" />
+                <span>{{ tr('รายสัปดาห์', 'Weekly') }}</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              class="btn-ghost min-h-11 px-3 py-1.5 text-xs"
+              :class="showMoreOptions || hasActiveSecondaryFilter ? 'border-primary-600 bg-emerald-50 text-primary-800' : ''"
+              :aria-expanded="showMoreOptions"
+              @click="showMoreOptions = !showMoreOptions"
+            >
+              <SlidersHorizontal class="size-4" aria-hidden="true" />
+              <span class="hidden sm:inline">{{ tr('ตัวกรอง', 'Options') }}</span>
+            </button>
+          </div>
         </div>
 
-        <!-- Dedicated Policy & Custom-Constraint Highlight Chips -->
-        <div class="space-y-2 border-t border-slate-100 pt-3">
+        <!-- Collapsible Secondary Options (Search, Color/Formal Mode, Highlight Filters, Student H4 toggle) -->
+        <div v-if="showMoreOptions" class="space-y-3 border-t border-slate-200 pt-3">
+          <div class="flex flex-wrap items-center justify-between gap-2.5">
+            <div class="relative min-w-[200px] max-w-xs flex-1">
+              <Search class="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+              <input
+                v-model="entitySearch"
+                type="search"
+                :placeholder="tr('ค้นหารหัสหรือชื่อ...', 'Filter by ID or name...')"
+                class="min-h-10 w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 text-xs text-slate-900"
+              />
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <label
+                v-if="viewMode === 'student'"
+                class="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-primary-900"
+              >
+                <input v-model="onlyExtraStudents" type="checkbox" />
+                <span>{{ tr(`เฉพาะ นศ. ลงข้ามกลุ่ม (${extraStudentCount})`, `Cross-group only (${extraStudentCount})`) }}</span>
+              </label>
+
+              <div class="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1 text-xs font-semibold">
+                <button
+                  type="button"
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors"
+                  :class="displayMode === 'colorful' ? 'bg-primary-700 text-white' : 'text-slate-600 hover:text-slate-900'"
+                  @click="displayMode = 'colorful'"
+                >
+                  <Palette class="size-3.5" aria-hidden="true" />
+                  <span>{{ tr('โหมดสี', 'Colorful') }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors"
+                  :class="displayMode === 'formal' ? 'bg-primary-700 text-white' : 'text-slate-600 hover:text-slate-900'"
+                  @click="displayMode = 'formal'"
+                >
+                  <Printer class="size-3.5" aria-hidden="true" />
+                  <span>{{ tr('ขาวดำทางการ', 'Formal') }}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Highlight Filters -->
           <div class="flex flex-wrap items-center gap-1.5 text-xs">
-            <span class="font-semibold text-slate-500">{{ tr('เน้นดูตามเงื่อนไข:', 'Highlight:') }}</span>
+            <span class="font-semibold text-slate-500">{{ tr('เน้นดู:', 'Highlight:') }}</span>
             <button
               v-for="chip in [
                 { kind: 'all', label: tr('ทั้งหมด', 'All') },
-                { kind: 'multi_group', label: tr('เรียนรวมหลายกลุ่ม (Hall)', 'Multi-group (Hall)') },
-                { kind: 'multi_meeting', label: tr('หลายช่วง (2+2 • H10)', 'Multi-day (2+2 • H10)') },
-                { kind: 'extra', label: tr('มี นศ. ข้ามกลุ่ม (H4)', 'Cross-group H4') },
-                { kind: 'moved', label: tr(`ปรับด้วยมือ (${schedule.activeSchedule.movedKeys?.length || 0})`, `Manually Moved (${schedule.activeSchedule.movedKeys?.length || 0})`) },
+                { kind: 'multi_group', label: tr('เรียนรวมหลายกลุ่ม', 'Multi-group') },
+                { kind: 'multi_meeting', label: tr('หลายช่วง (2+2)', 'Multi-day') },
+                { kind: 'extra', label: tr('นศ. ข้ามกลุ่ม (H4)', 'Cross-group H4') },
+                { kind: 'moved', label: tr(`ย้ายด้วยมือ (${schedule.activeSchedule.movedKeys?.length || 0})`, `Moved (${schedule.activeSchedule.movedKeys?.length || 0})`) },
               ]"
               :key="chip.kind"
               type="button"
@@ -643,9 +798,8 @@ onMounted(() => {
             </button>
           </div>
 
-          <!-- Dedicated Custom Constraints Highlight Row -->
           <div v-if="activeCustomConstraints.length > 0" class="flex flex-wrap items-center gap-1.5 text-xs">
-            <span class="font-semibold text-slate-500">{{ tr('เงื่อนไขกำหนดเอง:', 'Custom Rules:') }}</span>
+            <span class="font-semibold text-slate-500">{{ tr('เงื่อนไขกำหนดเอง:', 'Custom rules:') }}</span>
             <button
               v-for="c in activeCustomConstraints"
               :key="c.id"
@@ -726,8 +880,148 @@ onMounted(() => {
           </div>
         </div>
 
-        <!-- PNG Capture Target (Grid ONLY — omits title, badges, and edit overlays per CLAUDE-frontend.md) -->
-        <div ref="gridCaptureRef">
+        <!-- Dedicated Daily Timetable View (Default on Mobile; switchable anytime) -->
+        <div v-if="layoutMode === 'daily'" class="space-y-4">
+          <!-- 5-Day Selector Pills -->
+          <div class="grid grid-cols-5 gap-1.5" role="tablist" :aria-label="tr('เลือกวันในสัปดาห์', 'Select day of week')">
+            <button
+              v-for="d in ctx.days"
+              :key="d"
+              type="button"
+              role="tab"
+              :aria-selected="selectedDay === d"
+              class="flex min-h-11 cursor-pointer flex-col items-center justify-center rounded-xl border px-1.5 py-1.5 text-xs font-bold transition-colors"
+              :class="
+                selectedDay === d
+                  ? 'border-primary-700 bg-primary-700 text-white'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              "
+              @click="selectedDay = d"
+            >
+              <span>{{ tr(SHORT_DAY_LABELS[d]?.th || d, SHORT_DAY_LABELS[d]?.en || d) }}</span>
+              <span
+                class="text-[10px] font-medium tabular-nums"
+                :class="selectedDay === d ? 'text-emerald-100' : 'text-slate-500'"
+              >
+                {{ dayEntryCounts[d] || 0 }}
+              </span>
+            </button>
+          </div>
+
+          <h3 class="text-sm font-bold text-slate-900">
+            {{ tr(FULL_DAY_LABELS[selectedDay]?.th || selectedDay, FULL_DAY_LABELS[selectedDay]?.en || selectedDay) }}
+          </h3>
+
+          <div
+            v-if="selectedDayTimeline.morning.length === 0 && selectedDayTimeline.afternoon.length === 0"
+            class="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center text-xs text-slate-500"
+          >
+            {{ tr('ไม่มีคาบเรียนในวันนี้', 'No classes scheduled on this day.') }}
+          </div>
+
+          <div v-else class="space-y-2.5">
+            <!-- Morning Sessions (P1–P4) -->
+            <template v-for="item in selectedDayTimeline.morning" :key="item.key">
+              <button
+                v-if="item.kind === 'entry'"
+                type="button"
+                class="flex w-full cursor-pointer flex-col gap-1 rounded-xl border border-slate-200 bg-white p-3.5 text-left transition-colors hover:border-primary-600 hover:bg-emerald-50"
+                @click="openEntryDetail(item.entry)"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                  <span class="inline-flex items-center gap-1 font-mono font-semibold tabular-nums text-primary-800">
+                    <Clock class="size-3.5" aria-hidden="true" />
+                    <span>{{ item.timeRange }}</span>
+                  </span>
+                  <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">
+                    {{
+                      item.startPeriod === item.endPeriod
+                        ? tr(`คาบ ${item.startPeriod}`, `P${item.startPeriod}`)
+                        : tr(`คาบ ${item.startPeriod}–${item.endPeriod}`, `P${item.startPeriod}–P${item.endPeriod}`)
+                    }}
+                  </span>
+                </div>
+                <p class="text-sm font-bold text-slate-900">
+                  {{ item.entry.subject_id }} {{ item.entry.subject_name }}
+                </p>
+                <p class="text-xs text-slate-600">
+                  <template v-if="viewMode === 'teacher'">
+                    {{ item.entry.group_label }} · {{ tr('ห้อง', 'Room') }} {{ item.entry.room_id }}
+                  </template>
+                  <template v-else-if="viewMode === 'room'">
+                    {{ item.entry.teacher_name }} · {{ item.entry.group_label }}
+                  </template>
+                  <template v-else>
+                    {{ item.entry.teacher_name }} · {{ tr('ห้อง', 'Room') }} {{ item.entry.room_id }}
+                  </template>
+                </p>
+              </button>
+
+              <div
+                v-else
+                class="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600"
+              >
+                <span class="font-mono font-semibold tabular-nums">{{ item.timeRange }}</span>
+                <span class="font-medium">{{ item.note }}</span>
+              </div>
+            </template>
+
+            <!-- Lunch Break Divider -->
+            <div class="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900">
+              <span class="font-mono tabular-nums">12:00 – 13:00</span>
+              <span>{{ tr('พักกลางวัน', 'Lunch break') }}</span>
+            </div>
+
+            <!-- Afternoon / Evening Sessions (P5–P12) -->
+            <template v-for="item in selectedDayTimeline.afternoon" :key="item.key">
+              <button
+                v-if="item.kind === 'entry'"
+                type="button"
+                class="flex w-full cursor-pointer flex-col gap-1 rounded-xl border border-slate-200 bg-white p-3.5 text-left transition-colors hover:border-primary-600 hover:bg-emerald-50"
+                @click="openEntryDetail(item.entry)"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                  <span class="inline-flex items-center gap-1 font-mono font-semibold tabular-nums text-primary-800">
+                    <Clock class="size-3.5" aria-hidden="true" />
+                    <span>{{ item.timeRange }}</span>
+                  </span>
+                  <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600 tabular-nums">
+                    {{
+                      item.startPeriod === item.endPeriod
+                        ? tr(`คาบ ${item.startPeriod}`, `P${item.startPeriod}`)
+                        : tr(`คาบ ${item.startPeriod}–${item.endPeriod}`, `P${item.startPeriod}–P${item.endPeriod}`)
+                    }}
+                  </span>
+                </div>
+                <p class="text-sm font-bold text-slate-900">
+                  {{ item.entry.subject_id }} {{ item.entry.subject_name }}
+                </p>
+                <p class="text-xs text-slate-600">
+                  <template v-if="viewMode === 'teacher'">
+                    {{ item.entry.group_label }} · {{ tr('ห้อง', 'Room') }} {{ item.entry.room_id }}
+                  </template>
+                  <template v-else-if="viewMode === 'room'">
+                    {{ item.entry.teacher_name }} · {{ item.entry.group_label }}
+                  </template>
+                  <template v-else>
+                    {{ item.entry.teacher_name }} · {{ tr('ห้อง', 'Room') }} {{ item.entry.room_id }}
+                  </template>
+                </p>
+              </button>
+
+              <div
+                v-else
+                class="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600"
+              >
+                <span class="font-mono font-semibold tabular-nums">{{ item.timeRange }}</span>
+                <span class="font-medium">{{ item.note }}</span>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <!-- Weekly Grid (Always mounted via v-show so PNG capture works from either view!) -->
+        <div v-show="layoutMode === 'weekly'" ref="gridCaptureRef">
           <TimetableGrid
             :days="ctx.days"
             :periods="displayPeriods"

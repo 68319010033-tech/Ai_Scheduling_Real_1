@@ -353,7 +353,10 @@ onBeforeUnmount(() => {
         <tr :class="displayMode === 'formal' || capturingPng ? 'bg-slate-100 text-black' : 'bg-slate-50 text-slate-800'">
           <th
             class="w-[82px] border px-2 py-2 font-bold"
-            :class="displayMode === 'formal' || capturingPng ? 'border-black' : 'border-slate-300'"
+            :class="[
+              displayMode === 'formal' || capturingPng ? 'border-black bg-slate-100' : 'border-slate-300 bg-slate-50',
+              !capturingPng ? 'sticky left-0 z-10' : '',
+            ]"
           >
             <div>{{ tr('วัน / คาบ', 'Day / P') }}</div>
             <div class="text-[10px] font-normal opacity-75">{{ tr('เวลา', 'Time') }}</div>
@@ -394,11 +397,14 @@ onBeforeUnmount(() => {
 
       <tbody>
         <tr v-for="(day, dIdx) in days" :key="day">
-          <!-- Day Header -->
+          <!-- Day Header (Sticky on horizontal scroll when interactive) -->
           <th
             scope="row"
             class="border px-2 py-3 text-center font-bold"
-            :class="displayMode === 'formal' || capturingPng ? 'border-black bg-white text-black' : 'border-slate-300 bg-slate-50 text-primary-900'"
+            :class="[
+              displayMode === 'formal' || capturingPng ? 'border-black bg-white text-black' : 'border-slate-300 bg-slate-50 text-primary-900',
+              !capturingPng ? 'sticky left-0 z-10' : '',
+            ]"
           >
             {{ day }}
           </th>

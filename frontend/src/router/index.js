@@ -29,6 +29,28 @@ export function isChunkLoadError(error) {
 
 const router = createRouter({
   history: createWebHistory(),
+  scrollBehavior(to, from, savedPosition) {
+    // 1. Browser Back/Forward restores previous scroll position
+    if (savedPosition) {
+      return savedPosition
+    }
+    // 2. Deep-link anchor accounts for fixed/sticky topbar height (64px + breathing room)
+    if (to.hash) {
+      const reducedMotion =
+        typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      return {
+        el: to.hash,
+        top: 84,
+        behavior: reducedMotion ? 'auto' : 'smooth',
+      }
+    }
+    // 3. Changing query filters on the same page preserves current scroll
+    if (to.path === from.path) {
+      return false
+    }
+    // 4. New page / sidebar / Next Step navigation always starts at the top
+    return { top: 0, left: 0 }
+  },
   routes: [
     { path: '/', name: 'dashboard', component: DashboardView },
     { path: '/login', name: 'login', component: LoginView },

@@ -1,7 +1,26 @@
 import JSZip from 'jszip'
 import Papa from 'papaparse'
 import * as XLSX from 'xlsx'
-import { detectTableType, normalizeHeader, TABLE_SCHEMAS } from './schema'
+import { detectTableType, normalizeHeader, TABLE_SCHEMA_MAP, TABLE_SCHEMAS } from './schema'
+
+const SUPPORTED_EXTENSIONS = new Set(['xlsx', 'xls', 'csv', 'zip'])
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'heic', 'heif', 'ico', 'tiff', 'tif'])
+
+export class FileParseError extends Error {
+  constructor(code, message, meta = {}) {
+    super(message)
+    this.name = 'FileParseError'
+    this.code = code
+    this.meta = meta
+  }
+}
+
+export function getFileExtension(filename) {
+  const clean = String(filename || '').trim()
+  const dot = clean.lastIndexOf('.')
+  if (dot <= 0 || dot === clean.length - 1) return ''
+  return clean.slice(dot + 1).toLowerCase()
+}
 
 /**
  * Parse a CSV string into { headers, rows } while stripping UTF-8 BOM and trimming headers.
@@ -69,20 +88,52 @@ export function downloadCsvFile(filename, columns, rows) {
 }
 
 /**
- * Read a single uploaded File (.csv, .xlsx, .xls) into one or more parsed sheet entries:
+ * Read a single uploaded File (.csv, .xlsx, .xls, .zip) into one or more parsed sheet entries:
  * [{ sourceName, sheet, headers, rows, suggestedType, isReadme }]
+ * Throws FileParseError with a structured error code for predictable, localized UX handling.
  */
 export async function parseUploadedFile(file) {
-  const name = file.name || 'untitled'
-  const lower = name.toLowerCase()
+  const name = file?.name || 'untitled'
+  const ext = getFileExtension(name)
 
-  if (lower.endsWith('.csv') || lower.endsWith('.txt')) {
-    const text = await file.text()
+  if (!SUPPORTED_EXTENSIONS.has(ext)) {
+    throw new FileParseError(
+      'UNSUPPORTED_TYPE',
+      `Unsupported file type: ${name}`,
+      {
+        ext: ext ? ext.toUpperCase() : '',
+        isPdf: ext === 'pdf',
+        isImage: IMAGE_EXTENSIONS.has(ext),
+      },
+    )
+  }
+
+  if (typeof file.size === 'number' && file.size === 0) {
+    throw new FileParseError('EMPTY_FILE', `Empty file: ${name}`, { ext: ext.toUpperCase() })
+  }
+
+  if (ext === 'csv') {
+    let text = ''
+    try {
+      text = await file.text()
+    } catch {
+      throw new FileParseError('CORRUPTED_FILE', `Could not read CSV file: ${name}`, { ext: 'CSV' })
+    }
+    if (!text.replace(/^\uFEFF/, '').trim()) {
+      throw new FileParseError('EMPTY_FILE', `Empty CSV file: ${name}`, { ext: 'CSV' })
+    }
+    if (text.includes('\u0000')) {
+      throw new FileParseError('CORRUPTED_FILE', `Binary content in CSV file: ${name}`, { ext: 'CSV' })
+    }
     const { headers, rows, parseErrors } = parseCsvText(text)
     if (headers.length === 0) {
-      throw new Error(`ไฟล์ ${name} ไม่มีแถวหัวคอลัมน์`)
+      throw new FileParseError('EMPTY_FILE', `No headers found in CSV file: ${name}`, { ext: 'CSV' })
     }
     const suggestedType = detectTableType(headers, name)
+    const matchedSchema = suggestedType ? TABLE_SCHEMA_MAP[suggestedType] : null
+    if (rows.length === 0 && matchedSchema && !matchedSchema.allowEmpty) {
+      throw new FileParseError('EMPTY_FILE', `No data rows in CSV file: ${name}`, { ext: 'CSV' })
+    }
     return [
       {
         sourceName: name,
@@ -96,32 +147,73 @@ export async function parseUploadedFile(file) {
     ]
   }
 
-  if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
-    const buffer = await file.arrayBuffer()
-    const workbook = XLSX.read(buffer, { type: 'array', raw: false })
-    if (!workbook.SheetNames?.length) {
-      throw new Error(`ไฟล์ Excel ${name} ไม่มีชีตข้อมูล`)
+  if (ext === 'xlsx' || ext === 'xls') {
+    let workbook
+    try {
+      const buffer = await file.arrayBuffer()
+      const bytes = new Uint8Array(buffer)
+      const isZipHeader = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b
+      const isOle2Header =
+        bytes.length >= 4 &&
+        bytes[0] === 0xd0 &&
+        bytes[1] === 0xcf &&
+        bytes[2] === 0x11 &&
+        bytes[3] === 0xe0
+      const isBiffHeader =
+        bytes.length >= 2 &&
+        bytes[0] === 0x09 &&
+        (bytes[1] === 0x00 || bytes[1] === 0x02 || bytes[1] === 0x04 || bytes[1] === 0x08)
+      const isMarkupXls = bytes.length >= 4 && (bytes[0] === 0x3c || (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf && bytes[3] === 0x3c))
+
+      if (ext === 'xlsx' && !isZipHeader) {
+        throw new FileParseError('CORRUPTED_FILE', `Invalid XLSX header: ${name}`, { ext: 'XLSX' })
+      }
+      if (ext === 'xls' && !isOle2Header && !isBiffHeader && !isZipHeader && !isMarkupXls) {
+        throw new FileParseError('CORRUPTED_FILE', `Invalid XLS header: ${name}`, { ext: 'XLS' })
+      }
+
+      workbook = XLSX.read(buffer, { type: 'array', raw: false })
+    } catch (err) {
+      if (err instanceof FileParseError) throw err
+      throw new FileParseError('CORRUPTED_FILE', `Corrupted Excel file: ${name}`, { ext: ext.toUpperCase() })
+    }
+
+    if (!workbook?.SheetNames?.length) {
+      throw new FileParseError('EMPTY_FILE', `Excel workbook has no sheets: ${name}`, { ext: ext.toUpperCase() })
     }
 
     const entries = []
+    let hasAnyNonReadmeContent = false
     for (const sheetName of workbook.SheetNames) {
       const isReadme = normalizeHeader(sheetName) === 'readme'
       const ws = workbook.Sheets[sheetName]
-      const matrix = XLSX.utils.sheet_to_json(ws, {
-        header: 1,
-        defval: '',
-        blankrows: false,
-      })
-      if (!matrix || matrix.length === 0) {
-        entries.push({
-          sourceName: name,
-          sheet: sheetName,
-          headers: [],
-          rows: [],
-          suggestedType: isReadme ? '' : detectTableType([], sheetName),
-          parseErrors: [],
-          isReadme,
+      let matrix
+      try {
+        matrix = XLSX.utils.sheet_to_json(ws, {
+          header: 1,
+          defval: '',
+          blankrows: false,
         })
+      } catch {
+        throw new FileParseError('CORRUPTED_FILE', `Failed to read sheet ${sheetName}`, { ext: ext.toUpperCase() })
+      }
+      if (!matrix || matrix.length === 0) {
+        if (!isReadme) {
+          const fallbackType = detectTableType([], sheetName)
+          const fallbackSchema = fallbackType ? TABLE_SCHEMA_MAP[fallbackType] : null
+          if (fallbackSchema?.allowEmpty) {
+            hasAnyNonReadmeContent = true
+            entries.push({
+              sourceName: name,
+              sheet: sheetName,
+              headers: [...fallbackSchema.columns],
+              rows: [],
+              suggestedType: fallbackType,
+              parseErrors: [],
+              isReadme: false,
+            })
+          }
+        }
         continue
       }
 
@@ -142,6 +234,10 @@ export async function parseUploadedFile(file) {
         return obj
       })
 
+      if (!isReadme && (headers.length > 0 || rows.length > 0)) {
+        hasAnyNonReadmeContent = true
+      }
+
       entries.push({
         sourceName: name,
         sheet: sheetName,
@@ -152,22 +248,37 @@ export async function parseUploadedFile(file) {
         isReadme,
       })
     }
+
+    if (!hasAnyNonReadmeContent) {
+      throw new FileParseError('EMPTY_FILE', `Excel workbook contains no data: ${name}`, { ext: ext.toUpperCase() })
+    }
     return entries
   }
 
-  if (lower.endsWith('.zip')) {
-    const buffer = await file.arrayBuffer()
-    const zip = await JSZip.loadAsync(buffer)
+  if (ext === 'zip') {
+    let zip
+    try {
+      const buffer = await file.arrayBuffer()
+      zip = await JSZip.loadAsync(buffer)
+    } catch {
+      throw new FileParseError('CORRUPTED_FILE', `Corrupted ZIP archive: ${name}`, { ext: 'ZIP' })
+    }
+
     const entries = []
     const files = Object.values(zip.files).filter((f) => !f.dir && f.name.toLowerCase().endsWith('.csv'))
     if (files.length === 0) {
-      throw new Error(`ไฟล์ ZIP ${name} ไม่มีไฟล์ .csv อยู่ภายใน`)
+      throw new FileParseError('ZIP_NO_CSV', `No CSV files in ZIP: ${name}`, { ext: 'ZIP' })
     }
     for (const zf of files) {
       const baseName = zf.name.split('/').pop() || zf.name
       const isReadme = normalizeHeader(baseName.replace(/\.csv$/i, '')) === 'readme'
       if (isReadme || baseName.toLowerCase().includes('cleansing_log')) continue
-      const text = await zf.async('string')
+      let text = ''
+      try {
+        text = await zf.async('string')
+      } catch {
+        throw new FileParseError('CORRUPTED_FILE', `Corrupted CSV inside ZIP: ${baseName}`, { ext: 'ZIP' })
+      }
       const { headers, rows, parseErrors } = parseCsvText(text)
       if (headers.length === 0) continue
       entries.push({
@@ -180,10 +291,13 @@ export async function parseUploadedFile(file) {
         isReadme: false,
       })
     }
+    if (entries.length === 0) {
+      throw new FileParseError('EMPTY_FILE', `ZIP archive contains only empty CSV files: ${name}`, { ext: 'ZIP' })
+    }
     return entries
   }
 
-  throw new Error(`ไม่รองรับนามสกุลไฟล์ ${name} (รองรับ .xlsx, .xls, .csv, .zip)`)
+  throw new FileParseError('UNSUPPORTED_TYPE', `Unsupported file type: ${name}`, { ext: ext.toUpperCase() })
 }
 
 /**

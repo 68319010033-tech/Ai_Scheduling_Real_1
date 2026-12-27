@@ -248,7 +248,8 @@ export const useDatasetStore = defineStore('dataset', () => {
   }
 
   /**
-   * Instant multi-file ingestion for .xlsx (single 9-sheet workbook) or multiple .csv files.
+   * Instant multi-file ingestion for .xlsx (single 9-sheet workbook), .zip, or multiple .csv files.
+   * Returns both aggregate arrays (imported, unresolved, skipped, failed) and per-file fileResults.
    */
   async function ingestFiles(fileList) {
     hydrateForAccount()
@@ -256,8 +257,13 @@ export const useDatasetStore = defineStore('dataset', () => {
     const unresolved = []
     const skipped = []
     const failed = []
+    const fileResults = []
 
     for (const file of Array.from(fileList || [])) {
+      const fileImported = []
+      const fileUnresolved = []
+      const fileId = `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+
       try {
         const entries = await parseUploadedFile(file)
         for (const entry of entries) {
@@ -272,12 +278,14 @@ export const useDatasetStore = defineStore('dataset', () => {
               headers: entry.headers,
               rows: entry.rows,
             })
-            imported.push({
+            const imp = {
               tableKey: entry.suggestedType,
               sourceName: entry.sourceName,
               sheet: entry.sheet,
               rowCount: entry.rows.length,
-            })
+            }
+            imported.push(imp)
+            fileImported.push(imp)
           } else {
             const pendingItem = {
               id: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -288,18 +296,81 @@ export const useDatasetStore = defineStore('dataset', () => {
               assignedType: '',
             }
             unresolved.push(pendingItem)
+            fileUnresolved.push(pendingItem)
             pendingSheets.value.push(pendingItem)
           }
         }
+
+        if (fileImported.length > 0 && fileUnresolved.length === 0) {
+          fileResults.push({
+            id: fileId,
+            fileName: file.name,
+            status: 'success',
+            importedTables: fileImported,
+            unresolvedItems: [],
+            errorCode: '',
+            errorMeta: {},
+          })
+        } else if (fileImported.length > 0 && fileUnresolved.length > 0) {
+          fileResults.push({
+            id: fileId,
+            fileName: file.name,
+            status: 'partial',
+            importedTables: fileImported,
+            unresolvedItems: fileUnresolved,
+            errorCode: 'UNRECOGNIZED_TABLE',
+            errorMeta: {},
+          })
+        } else if (fileUnresolved.length > 0) {
+          fileResults.push({
+            id: fileId,
+            fileName: file.name,
+            status: 'unresolved',
+            importedTables: [],
+            unresolvedItems: fileUnresolved,
+            errorCode: 'UNRECOGNIZED_TABLE',
+            errorMeta: {},
+          })
+        } else {
+          const emptyErr = {
+            sourceName: file.name,
+            code: 'EMPTY_FILE',
+            meta: {},
+            message: 'Empty file',
+          }
+          failed.push(emptyErr)
+          fileResults.push({
+            id: fileId,
+            fileName: file.name,
+            status: 'error',
+            importedTables: [],
+            unresolvedItems: [],
+            errorCode: 'EMPTY_FILE',
+            errorMeta: {},
+          })
+        }
       } catch (err) {
+        const code = err?.code || 'CORRUPTED_FILE'
+        const meta = err?.meta || {}
         failed.push({
           sourceName: file.name,
-          message: err?.message || 'ไม่สามารถอ่านไฟล์ได้',
+          code,
+          meta,
+          message: err?.message || 'Unable to read file',
+        })
+        fileResults.push({
+          id: fileId,
+          fileName: file.name,
+          status: 'error',
+          importedTables: [],
+          unresolvedItems: [],
+          errorCode: code,
+          errorMeta: meta,
         })
       }
     }
 
-    return { imported, unresolved, skipped, failed }
+    return { imported, unresolved, skipped, failed, fileResults }
   }
 
   function assignPendingSheet(pendingId, tableKey) {
