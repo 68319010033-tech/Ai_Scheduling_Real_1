@@ -1097,7 +1097,113 @@ onMounted(() => {
       </div>
     </section>
 
-    <!-- 6. Required Data Tables & Import Status (Missing prioritized over Completed) -->
+    <!-- Saved Datasets & Sample/Backup Utilities (Directly below Upload Dropzone & Feedback) -->
+    <SavedLibraryBar
+      :title="tr('คลังชุดข้อมูลที่บันทึกไว้', 'Saved Datasets Library')"
+      :placeholder="tr('ตั้งชื่อชุดข้อมูล เช่น เทอม 1/2569 (ชุดใหญ่)', 'Dataset name, e.g. Term 1/2026')"
+      :items="dataset.savedDatasets"
+      :active-id="dataset.activeSavedId"
+      :can-save="dataset.hasAnyData"
+      @save="handleSaveSnapshot"
+      @load="handleLoadSnapshot"
+      @delete="dataset.deleteSavedSnapshot"
+    />
+
+    <section class="card space-y-3" :aria-label="tr('เครื่องมือเสริมและชุดข้อมูลตัวอย่าง', 'Sample datasets and backup tools')">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm font-bold text-slate-900">
+            {{ tr('ชุดข้อมูลตัวอย่างและการสำรองข้อมูล', 'Sample Datasets & JSON Backup') }}
+          </h2>
+          <p class="text-xs text-slate-500">
+            {{ tr('ทดลองใช้งานด้วยชุดข้อมูลสำเร็จรูป หรือสำรอง/กู้คืนชุดข้อมูลทั้งหมดเป็นไฟล์ JSON', 'Try a built-in dataset or back up and restore your workspace as JSON.') }}
+          </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            class="btn-ghost min-h-10 px-3.5 py-2 text-xs"
+            :aria-expanded="showSamplesPanel"
+            @click="showSamplesPanel = !showSamplesPanel"
+          >
+            <Sparkles class="size-4" aria-hidden="true" />
+            <span>{{ tr('ชุดข้อมูลตัวอย่าง', 'Sample datasets') }}</span>
+            <ChevronUp v-if="showSamplesPanel" class="size-3.5" aria-hidden="true" />
+            <ChevronDown v-else class="size-3.5" aria-hidden="true" />
+          </button>
+
+          <button
+            v-if="dataset.hasAnyData"
+            type="button"
+            class="btn-ghost min-h-10 px-3.5 py-2 text-xs"
+            @click="exportJsonBackup"
+          >
+            <Download class="size-4" aria-hidden="true" />
+            <span>{{ tr('สำรอง JSON', 'Export JSON') }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="btn-ghost min-h-10 px-3.5 py-2 text-xs"
+            @click="backupInputRef?.click()"
+          >
+            <FileJson class="size-4" aria-hidden="true" />
+            <span>{{ tr('กู้คืน JSON', 'Restore JSON') }}</span>
+          </button>
+
+          <button
+            v-if="dataset.hasAnyData"
+            type="button"
+            class="danger-btn inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700"
+            @click="handleClearAll"
+          >
+            <Trash2 class="trash-icon size-4" aria-hidden="true" />
+            <span>{{ tr('ล้างข้อมูลทั้งหมด', 'Clear all') }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Scoped JSON Backup/Restore Feedback (never placed above dropzone) -->
+      <div
+        v-if="backupFeedback.text"
+        :role="backupFeedback.type === 'error' ? 'alert' : 'status'"
+        aria-live="polite"
+        class="flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
+        :class="
+          backupFeedback.type === 'error'
+            ? 'border-red-200 bg-red-50 text-red-800'
+            : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+        "
+      >
+        <span>{{ backupFeedback.text }}</span>
+        <button
+          type="button"
+          class="cursor-pointer rounded p-1 text-slate-500 hover:bg-white hover:text-slate-800"
+          :aria-label="tr('ปิดข้อความแจ้งเตือนการสำรองข้อมูล', 'Dismiss backup notice')"
+          @click="backupFeedback = { type: '', text: '' }"
+        >
+          <X class="size-3.5" aria-hidden="true" />
+        </button>
+      </div>
+
+      <!-- Expandable Sample Dataset Picker -->
+      <div v-if="showSamplesPanel" class="pop-panel grid gap-2.5 pt-1 sm:grid-cols-2">
+        <button
+          v-for="sample in SAMPLE_CATALOG"
+          :key="sample.id"
+          type="button"
+          class="cursor-pointer rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-left transition-colors hover:border-primary-600 hover:bg-emerald-50"
+          :disabled="ingesting"
+          @click="handleLoadSample(sample.id)"
+        >
+          <span class="block text-sm font-bold text-slate-900">{{ tr(sample.labelTh, sample.labelEn) }}</span>
+          <span class="mt-0.5 block text-xs text-slate-600">{{ tr(sample.descTh, sample.descEn) }}</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Required Data Tables & Import Status (Missing prioritized over Completed) -->
     <section class="space-y-4" :aria-label="tr('สถานะตารางข้อมูลทั้ง 9 ตาราง', 'Status of all 9 required tables')">
       <!-- Missing Tables -->
       <div v-if="missingSchemas.length > 0" class="card space-y-3">
@@ -1293,112 +1399,6 @@ onMounted(() => {
             </div>
           </li>
         </TransitionGroup>
-      </div>
-    </section>
-
-    <!-- 7. Saved Datasets & Secondary Utilities (Sample Data + JSON Backup/Restore) -->
-    <SavedLibraryBar
-      :title="tr('คลังชุดข้อมูลที่บันทึกไว้', 'Saved Datasets Library')"
-      :placeholder="tr('ตั้งชื่อชุดข้อมูล เช่น เทอม 1/2569 (ชุดใหญ่)', 'Dataset name, e.g. Term 1/2026')"
-      :items="dataset.savedDatasets"
-      :active-id="dataset.activeSavedId"
-      :can-save="dataset.hasAnyData"
-      @save="handleSaveSnapshot"
-      @load="handleLoadSnapshot"
-      @delete="dataset.deleteSavedSnapshot"
-    />
-
-    <section class="card space-y-3" :aria-label="tr('เครื่องมือเสริมและชุดข้อมูลตัวอย่าง', 'Sample datasets and backup tools')">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 class="text-sm font-bold text-slate-900">
-            {{ tr('ชุดข้อมูลตัวอย่างและการสำรองข้อมูล', 'Sample Datasets & JSON Backup') }}
-          </h2>
-          <p class="text-xs text-slate-500">
-            {{ tr('ทดลองใช้งานด้วยชุดข้อมูลสำเร็จรูป หรือสำรอง/กู้คืนชุดข้อมูลทั้งหมดเป็นไฟล์ JSON', 'Try a built-in dataset or back up and restore your workspace as JSON.') }}
-          </p>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            class="btn-ghost min-h-10 px-3.5 py-2 text-xs"
-            :aria-expanded="showSamplesPanel"
-            @click="showSamplesPanel = !showSamplesPanel"
-          >
-            <Sparkles class="size-4" aria-hidden="true" />
-            <span>{{ tr('ชุดข้อมูลตัวอย่าง', 'Sample datasets') }}</span>
-            <ChevronUp v-if="showSamplesPanel" class="size-3.5" aria-hidden="true" />
-            <ChevronDown v-else class="size-3.5" aria-hidden="true" />
-          </button>
-
-          <button
-            v-if="dataset.hasAnyData"
-            type="button"
-            class="btn-ghost min-h-10 px-3.5 py-2 text-xs"
-            @click="exportJsonBackup"
-          >
-            <Download class="size-4" aria-hidden="true" />
-            <span>{{ tr('สำรอง JSON', 'Export JSON') }}</span>
-          </button>
-
-          <button
-            type="button"
-            class="btn-ghost min-h-10 px-3.5 py-2 text-xs"
-            @click="backupInputRef?.click()"
-          >
-            <FileJson class="size-4" aria-hidden="true" />
-            <span>{{ tr('กู้คืน JSON', 'Restore JSON') }}</span>
-          </button>
-
-          <button
-            v-if="dataset.hasAnyData"
-            type="button"
-            class="danger-btn inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700"
-            @click="handleClearAll"
-          >
-            <Trash2 class="trash-icon size-4" aria-hidden="true" />
-            <span>{{ tr('ล้างข้อมูลทั้งหมด', 'Clear all') }}</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Scoped JSON Backup/Restore Feedback (never placed above dropzone) -->
-      <div
-        v-if="backupFeedback.text"
-        :role="backupFeedback.type === 'error' ? 'alert' : 'status'"
-        aria-live="polite"
-        class="flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
-        :class="
-          backupFeedback.type === 'error'
-            ? 'border-red-200 bg-red-50 text-red-800'
-            : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-        "
-      >
-        <span>{{ backupFeedback.text }}</span>
-        <button
-          type="button"
-          class="cursor-pointer rounded p-1 text-slate-500 hover:bg-white hover:text-slate-800"
-          :aria-label="tr('ปิดข้อความแจ้งเตือนการสำรองข้อมูล', 'Dismiss backup notice')"
-          @click="backupFeedback = { type: '', text: '' }"
-        >
-          <X class="size-3.5" aria-hidden="true" />
-        </button>
-      </div>
-
-      <!-- Expandable Sample Dataset Picker -->
-      <div v-if="showSamplesPanel" class="pop-panel grid gap-2.5 pt-1 sm:grid-cols-2">
-        <button
-          v-for="sample in SAMPLE_CATALOG"
-          :key="sample.id"
-          type="button"
-          class="cursor-pointer rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-left transition-colors hover:border-primary-600 hover:bg-emerald-50"
-          :disabled="ingesting"
-          @click="handleLoadSample(sample.id)"
-        >
-          <span class="block text-sm font-bold text-slate-900">{{ tr(sample.labelTh, sample.labelEn) }}</span>
-          <span class="mt-0.5 block text-xs text-slate-600">{{ tr(sample.descTh, sample.descEn) }}</span>
-        </button>
       </div>
     </section>
 
