@@ -34,6 +34,7 @@ function formatStatusBadge(status, fallbackTone = 'slate') {
 const LOCAL_PHASE_LABELS = {
   init: ['เตรียมข้อมูล', 'Prepare'],
   precheck: ['ตรวจสอบข้อมูล', 'Pre-check'],
+  constructive: ['จัดวางตารางเบื้องต้น', 'Initial placement'],
   search: ['จัดวางคาบเรียน', 'Place classes'],
   csp: ['จัดวางตามกฎหลัก', 'Hard-rule placement'],
   repair: ['แก้คาบชน', 'Resolve conflicts'],
