@@ -188,6 +188,36 @@ const liveSteps = computed(() => [
   { idx: 4, label: tr('ตรวจสอบผลลัพธ์', 'Verify results') },
 ])
 
+const solverStatusBadge = computed(() => {
+  const raw = String(schedule.activeSchedule?.status || '').toUpperCase()
+  if (raw === 'OPTIMAL') {
+    return {
+      code: 'OPTIMAL',
+      label: tr('OPTIMAL (เหมาะสมที่สุด)', 'OPTIMAL'),
+      cls: 'border-emerald-300 bg-white text-emerald-800',
+    }
+  }
+  if (raw === 'PARTIAL') {
+    return {
+      code: 'PARTIAL',
+      label: tr('PARTIAL (จัดได้บางส่วน)', 'PARTIAL'),
+      cls: 'border-amber-300 bg-white text-amber-900',
+    }
+  }
+  if (raw) {
+    return {
+      code: raw,
+      label: raw === 'FEASIBLE' ? tr('FEASIBLE (ผ่านกฎครบทุกข้อ)', 'FEASIBLE') : raw,
+      cls: 'border-sky-300 bg-sky-50 text-sky-700',
+    }
+  }
+  return null
+})
+
+const activeScheduleSeed = computed(
+  () => schedule.activeSchedule?.seed ?? schedule.seedValue,
+)
+
 const formattedClock = computed(() => {
   const sec = schedule.elapsedMs / 1000
   const mins = Math.floor(sec / 60)
@@ -353,15 +383,24 @@ onMounted(() => {
               <AlertTriangle v-else class="size-5" aria-hidden="true" />
             </div>
             <div class="space-y-1">
-              <h2 class="text-xl font-bold text-slate-900">
-                {{
-                  schedule.rulesChangedSinceRun
-                    ? tr('จัดตารางแล้ว — แต่มีการเปลี่ยนข้อมูลหรือเงื่อนไขเพิ่มเติม', 'Schedule generated — data or rules changed')
-                    : schedule.activeSchedule.audit.totalHardViolations === 0
-                      ? tr('จัดตารางสำเร็จ', 'Timetable generated')
-                      : tr(`จัดตารางแล้ว — พบข้อขัดแย้ง ${schedule.activeSchedule.audit.totalHardViolations} ข้อ`, `Generated with ${schedule.activeSchedule.audit.totalHardViolations} conflict(s)`)
-                }}
-              </h2>
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="text-xl font-bold text-slate-900">
+                  {{
+                    schedule.rulesChangedSinceRun
+                      ? tr('จัดตารางแล้ว — แต่มีการเปลี่ยนข้อมูลหรือเงื่อนไขเพิ่มเติม', 'Schedule generated — data or rules changed')
+                      : schedule.activeSchedule.audit.totalHardViolations === 0
+                        ? tr('จัดตารางสำเร็จ', 'Timetable generated')
+                        : tr(`จัดตารางแล้ว — พบข้อขัดแย้ง ${schedule.activeSchedule.audit.totalHardViolations} ข้อ`, `Generated with ${schedule.activeSchedule.audit.totalHardViolations} conflict(s)`)
+                  }}
+                </h2>
+                <span
+                  v-if="solverStatusBadge"
+                  class="inline-flex items-center rounded-full border px-2.5 py-0.5 font-mono text-xs font-bold tracking-wide"
+                  :class="solverStatusBadge.cls"
+                >
+                  {{ solverStatusBadge.label }}
+                </span>
+              </div>
               <p class="text-sm text-slate-700">
                 {{
                   tr(
@@ -373,10 +412,15 @@ onMounted(() => {
             </div>
           </div>
 
-          <span class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-slate-700">
-            <Clock class="size-3.5 text-primary-700" aria-hidden="true" />
-            <span>{{ formattedClock }}</span>
-          </span>
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-slate-700">
+              <span>Seed: {{ activeScheduleSeed }}</span>
+            </span>
+            <span class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-slate-700">
+              <Clock class="size-3.5 text-primary-700" aria-hidden="true" />
+              <span>{{ formattedClock }}</span>
+            </span>
+          </div>
         </div>
 
         <!-- Primary Action = View Timetable; Secondary = Regenerate & Export -->
@@ -432,6 +476,9 @@ onMounted(() => {
             </span>
             <span v-if="enabledCustomCount > 0" class="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
               {{ tr(`เงื่อนไขพิเศษ ${enabledCustomCount} ข้อ`, `${enabledCustomCount} custom rule(s)`) }}
+            </span>
+            <span class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-slate-700">
+              Seed: {{ schedule.seedValue }}
             </span>
           </div>
 

@@ -695,19 +695,19 @@ onBeforeUnmount(() => {
   color: #fca5a5 !important;
 }
 
-:root[data-theme="dark"] .timetable-formal .tt-drop-valid {
+:root[data-theme="dark"] .timetable-formal td.tt-drop-valid {
   background-color: #d1fae5 !important;
   border-color: #10b981 !important;
   color: #064e3b !important;
 }
 
-:root[data-theme="dark"] .timetable-formal .tt-drop-hover {
+:root[data-theme="dark"] .timetable-formal td.tt-drop-hover {
   background-color: #6ee7b7 !important;
   border-color: #047857 !important;
   color: #022c22 !important;
 }
 
-:root[data-theme="dark"] .timetable-formal .tt-drop-invalid {
+:root[data-theme="dark"] .timetable-formal td.tt-drop-invalid {
   background-color: #fef2f2 !important;
   border-color: #fca5a5 !important;
   color: #b91c1c !important;

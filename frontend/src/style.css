@@ -431,6 +431,58 @@ input[type="password"]::-ms-clear {
   color: #111111 !important;
 }
 
+/* Prevent Dark Mode utility overrides from darkening child cells inside formal white sheets */
+:root[data-theme="dark"] .timetable-formal .bg-white,
+:root[data-theme="dark"] .formal-sheet .bg-white,
+:root[data-theme="dark"] .paper-surface .bg-white,
+:root[data-theme="dark"] .capturing-png .bg-white {
+  background-color: #ffffff !important;
+  color: #111111 !important;
+}
+
+:root[data-theme="dark"] .timetable-formal .bg-slate-50,
+:root[data-theme="dark"] .formal-sheet .bg-slate-50,
+:root[data-theme="dark"] .paper-surface .bg-slate-50,
+:root[data-theme="dark"] .capturing-png .bg-slate-50 {
+  background-color: #f8fafc !important;
+  color: #111111 !important;
+}
+
+:root[data-theme="dark"] .timetable-formal .bg-slate-100,
+:root[data-theme="dark"] .formal-sheet .bg-slate-100,
+:root[data-theme="dark"] .paper-surface .bg-slate-100,
+:root[data-theme="dark"] .capturing-png .bg-slate-100 {
+  background-color: #f1f5f9 !important;
+  color: #111111 !important;
+}
+
+:root[data-theme="dark"] .timetable-formal .bg-slate-200,
+:root[data-theme="dark"] .formal-sheet .bg-slate-200,
+:root[data-theme="dark"] .paper-surface .bg-slate-200,
+:root[data-theme="dark"] .capturing-png .bg-slate-200 {
+  background-color: #e2e8f0 !important;
+  color: #111111 !important;
+}
+
+:root[data-theme="dark"] .timetable-formal table,
+:root[data-theme="dark"] .timetable-formal th,
+:root[data-theme="dark"] .timetable-formal td,
+:root[data-theme="dark"] .formal-sheet table,
+:root[data-theme="dark"] .formal-sheet th,
+:root[data-theme="dark"] .formal-sheet td,
+:root[data-theme="dark"] .capturing-png table,
+:root[data-theme="dark"] .capturing-png th,
+:root[data-theme="dark"] .capturing-png td {
+  border-color: #111111 !important;
+}
+
+:root[data-theme="dark"] .timetable-formal th,
+:root[data-theme="dark"] .timetable-formal td,
+:root[data-theme="dark"] .formal-sheet th,
+:root[data-theme="dark"] .formal-sheet td {
+  color: #111111 !important;
+}
+
 .formal-sheet,
 .timetable-formal,
 .paper-surface,
