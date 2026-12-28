@@ -4,9 +4,14 @@ import { RouterLink } from 'vue-router'
 import {
   ArrowRight,
   CheckCircle2,
+  ClipboardCheck,
   Download,
   Eye,
+  FileDown,
   FileSpreadsheet,
+  HelpCircle,
+  Lightbulb,
+  Loader2,
   ShieldCheck,
   Sparkles,
   Table2,
@@ -14,6 +19,7 @@ import {
 } from 'lucide-vue-next'
 import WorkflowHeader from '../components/WorkflowHeader.vue'
 import { downloadCsvFile, downloadWorkbookXlsx } from '../lib/csv'
+import { getGuideFaqs, getQuickTips, getWalkthroughSteps } from '../lib/guideContent'
 import { tr } from '../lib/preferences'
 import { HARD_RULES, OUTPUT_CSV_COLUMNS, SOFT_RULES, TABLE_SCHEMAS } from '../lib/schema'
 import { createSampleDataset, SAMPLE_README_ROWS } from '../mocks/sampleDataset'
@@ -22,42 +28,26 @@ const sampleData = createSampleDataset()
 const previewDialogRef = ref(null)
 const activePreviewSchema = ref(null)
 
+// Direct PDF manual download state
+const exportingPdf = ref(false)
+const pdfProgress = ref({ current: 0, total: 0 })
+const pdfNotice = ref({ type: '', th: '', en: '' })
+
+const walkthroughSteps = computed(() => getWalkthroughSteps())
+const quickTips = computed(() => getQuickTips())
+const guideFaqs = computed(() => getGuideFaqs())
+
 const activePreviewRows = computed(() => {
   if (!activePreviewSchema.value) return []
   return (sampleData[activePreviewSchema.value.key] || []).slice(0, 8)
 })
 
-const walkthroughSteps = computed(() => [
-  {
-    step: '1',
-    to: '/upload',
-    title: tr('นำเข้าข้อมูล (Upload)', 'Import Data'),
-    detail: tr('ลากวางไฟล์ Excel (.xlsx) รวม 9 ชีต หรือไฟล์ CSV แยก 9 ไฟล์ ระบบตรวจหัวคอลัมน์ให้อัตโนมัติ', 'Drop a single 9-sheet .xlsx workbook or 9 CSV files; headers are detected automatically.'),
-  },
-  {
-    step: '2',
-    to: '/validate',
-    title: tr('ตรวจสอบและแก้ไข (Validate)', 'Validate & Auto-Fix'),
-    detail: tr('ตรวจความครบถ้วน ข้อมูลซ้ำ ค่าอ้างอิง และใช้ Safe Auto-Fix แก้ไขรูปแบบที่ไม่กำกวมพร้อม Undo', 'Audit missing links, duplicates, and capacities; use deterministic Safe Auto-Fix with Undo.'),
-  },
-  {
-    step: '3',
-    to: '/generate',
-    title: tr('จัดตารางสอน (Generate)', 'Generate Schedule'),
-    detail: tr('ตรวจสอบความพร้อมล่วงหน้าและจัดตารางตามข้อบังคับ H1–H12 และเงื่อนไขควรมี S1–S3', 'Run proactive capacity checks and optimize schedules under H1–H12 and S1–S3.'),
-  },
-  {
-    step: '4',
-    to: '/timetable',
-    title: tr('ดูและปรับแก้ตาราง (Timetable)', 'Inspect & Edit Timetable'),
-    detail: tr('ดูตาราง 5 วัน × 8 คาบ (โหมดสี/ทางการ) แยกพักกลางวันและกิจกรรม ลากย้าย-แยก-รวมคาบได้', 'View 5×8 grids in colorful/formal modes with lunch & activity blocks, plus drag/split/merge.'),
-  },
-  {
-    step: '5',
-    to: '/export',
-    title: tr('ส่งออกและบันทึก (Export)', 'Export & Reopen'),
-    detail: tr('ดาวน์โหลด CSV ตาม README, Excel แยกชีต, PDF A4, PNG และบันทึกผลเพื่อกลับมาเปิดซ้ำ', 'Export README CSV, multi-sheet Excel, A4 PDF, PNG snapshots, and reopen saved runs.'),
-  },
+const checklistItems = computed(() => [
+  tr('นำเข้าครบทั้ง 9 ตาราง และหน้าตรวจสอบข้อมูลขึ้นสถานะผ่านครบ 0 ข้อผิดพลาด', 'All 9 tables imported and Validation shows 0 blocking errors.'),
+  tr('จัดตารางสอนได้สถานะ OPTIMAL หรือ FEASIBLE และ Hard ชน 0 ข้อ', 'Schedule generated with OPTIMAL or FEASIBLE status and 0 hard conflicts.'),
+  tr('ตรวจสอบตารางครบทุกมุมมอง (กลุ่มเรียน ครู ห้องเรียน และนักศึกษาข้ามกลุ่ม H4)', 'Reviewed Group, Teacher, Room, and Student (H4) views in Timetable.'),
+  tr('อัปโหลดโลโก้ กรอกชื่อสถานศึกษา และภาคเรียนในหน้าส่งออกก่อนดาวน์โหลด PDF/Excel', 'Uploaded college logo and filled institution name & term on Export before downloading PDF/Excel.'),
+  tr('บันทึกชุดข้อมูลและผลตารางสอนลงคลังไว้ใช้งานต่อในภาคเรียนถัดไป', 'Saved dataset and timetable to the Data Library for future reuse.'),
 ])
 
 function openPreview(schema) {
@@ -79,51 +69,161 @@ function downloadTemplateCsv(schema) {
 function downloadFullSampleXlsx() {
   downloadWorkbookXlsx('vocational_sample_9sheets.xlsx', sampleData, SAMPLE_README_ROWS)
 }
+
+async function handleDownloadGuidePdf() {
+  if (exportingPdf.value) return
+  exportingPdf.value = true
+  pdfProgress.value = { current: 1, total: 4 }
+  pdfNotice.value = { type: '', th: '', en: '' }
+  try {
+    const { exportGuidePdfDirect } = await import('../lib/exportGuidePdf')
+    const result = await exportGuidePdfDirect({
+      onProgress: (p) => {
+        pdfProgress.value = p
+      },
+    })
+    pdfNotice.value = {
+      type: 'success',
+      th: `ดาวน์โหลดคู่มือการใช้งาน (${result.filename} · ${result.totalPages} หน้า A4) เรียบร้อยแล้ว`,
+      en: `Downloaded user manual (${result.filename} · ${result.totalPages} A4 pages).`,
+    }
+  } catch {
+    pdfNotice.value = {
+      type: 'error',
+      th: 'ไม่สามารถสร้างไฟล์ PDF คู่มือได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง',
+      en: 'Unable to generate the PDF user guide right now. Please try again.',
+    }
+  } finally {
+    exportingPdf.value = false
+    pdfProgress.value = { current: 0, total: 0 }
+  }
+}
 </script>
 
 <template>
-  <div class="workspace space-y-6">
+  <div class="workspace space-y-6 pb-12">
     <WorkflowHeader
       :title="tr('คู่มือการใช้งานและโครงสร้างข้อมูล 9 ตาราง', 'User Guide & 9-Table Data Schemas')"
-      :description="tr('ตรวจสอบโครงสร้างคอลัมน์ กฎการจัดตาราง H1–H12 & S1–S3 ตัวอย่างข้อมูล และดาวน์โหลดไฟล์เทมเพลตพร้อมใช้งาน', 'Review column schemas, H1–H12 & S1–S3 scheduling constraints, sample previews, and downloadable templates.')"
+      :description="
+        tr(
+          'เรียนรู้ขั้นตอนการใช้งานครบทั้ง 6 ขั้น โครงสร้างไฟล์นำเข้า กฎการจัดตาราง H1–H12 & S1–S3 วิธีแก้ปัญหาเบื้องต้น พร้อมปุ่มดาวน์โหลดคู่มือฉบับ PDF สำหรับเปิดอ่านหรือพิมพ์',
+          'Learn the complete 6-step workflow, 9-table schemas, H1–H12 & S1–S3 rules, troubleshooting FAQ, and download a printable A4 PDF manual.',
+        )
+      "
     >
-      <button type="button" class="btn" @click="downloadFullSampleXlsx">
-        <FileSpreadsheet class="size-4" />
-        <span>{{ tr('ดาวน์โหลดตัวอย่าง Excel 9 ชีต (.xlsx)', 'Download 9-Sheet Sample (.xlsx)') }}</span>
+      <button
+        type="button"
+        class="btn min-h-11 px-4"
+        :disabled="exportingPdf"
+        @click="handleDownloadGuidePdf"
+      >
+        <Loader2 v-if="exportingPdf" class="size-4 animate-spin" aria-hidden="true" />
+        <FileDown v-else class="size-4" aria-hidden="true" />
+        <span>
+          {{
+            exportingPdf
+              ? tr(`กำลังสร้าง PDF (${pdfProgress.current}/${pdfProgress.total})...`, `Generating PDF (${pdfProgress.current}/${pdfProgress.total})...`)
+              : tr('ดาวน์โหลดคู่มือ (PDF)', 'Download Guide (PDF)')
+          }}
+        </span>
       </button>
-      <RouterLink to="/upload" class="btn-ghost">
+      <button type="button" class="btn-ghost min-h-11 px-3.5" @click="downloadFullSampleXlsx">
+        <FileSpreadsheet class="size-4" aria-hidden="true" />
+        <span>{{ tr('ตัวอย่าง Excel 9 ชีต (.xlsx)', '9-Sheet Sample (.xlsx)') }}</span>
+      </button>
+      <RouterLink to="/upload" class="btn-ghost min-h-11 px-3.5">
         <span>{{ tr('ไปหน้านำเข้าข้อมูล', 'Go to Upload') }}</span>
-        <ArrowRight class="size-4" />
+        <ArrowRight class="size-4" aria-hidden="true" />
       </RouterLink>
     </WorkflowHeader>
 
-    <!-- 5-Step Walkthrough -->
+    <!-- Contextual PDF Export Status Notice -->
+    <div
+      v-if="pdfNotice.th"
+      :role="pdfNotice.type === 'error' ? 'alert' : 'status'"
+      aria-live="polite"
+      class="flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs font-medium"
+      :class="
+        pdfNotice.type === 'error'
+          ? 'border-red-300 bg-red-50 text-red-800'
+          : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+      "
+    >
+      <span>{{ tr(pdfNotice.th, pdfNotice.en) }}</span>
+      <button
+        type="button"
+        class="cursor-pointer rounded p-1 text-slate-500 hover:bg-white"
+        :aria-label="tr('ปิดข้อความแจ้งเตือน', 'Dismiss notice')"
+        @click="pdfNotice = { type: '', th: '', en: '' }"
+      >
+        <X class="size-3.5" aria-hidden="true" />
+      </button>
+    </div>
+
+    <!-- 1. Complete 6-Step Walkthrough -->
     <section class="card space-y-4">
-      <div>
-        <p class="section-label">{{ tr('ภาพรวมการใช้งานตั้งแต่ต้นจนจบ', 'END-TO-END WALKTHROUGH') }}</p>
-        <h2 class="mt-0.5 text-lg font-bold">{{ tr('5 ขั้นตอนจากนำเข้าข้อมูลจนถึงส่งออกและเปิดซ้ำ', '5 Steps from Import to Export & Reopen') }}</h2>
+      <div class="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <p class="section-label">{{ tr('ภาพรวมการใช้งานตั้งแต่ต้นจนจบ', 'END-TO-END WORKFLOW') }}</p>
+          <h2 class="mt-0.5 text-lg font-bold text-slate-900">
+            {{ tr('6 ขั้นตอนตั้งแต่การนำเข้าข้อมูลจนถึงส่งออกและใช้ซ้ำข้ามเทอม', '6 Steps from Import to Export & Multi-Semester Reuse') }}
+          </h2>
+        </div>
+        <span class="text-xs text-slate-500">
+          {{ tr('คลิกที่แต่ละการ์ดเพื่อเปิดหน้าทำงานจริงได้ทันที', 'Click any step card to open that workspace page') }}
+        </span>
       </div>
-      <div class="grid gap-3 md:grid-cols-5">
+
+      <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         <RouterLink
           v-for="item in walkthroughSteps"
           :key="item.step"
           :to="item.to"
-          class="flex flex-col rounded-xl border border-slate-200 bg-slate-50 p-4 transition-colors hover:border-emerald-300 hover:bg-emerald-50"
+          class="flex flex-col rounded-xl border border-slate-200 bg-slate-50 p-4 transition-colors hover:border-primary-600 hover:bg-emerald-50"
         >
-          <span class="inline-flex size-7 items-center justify-center rounded-lg bg-primary-700 text-xs font-bold text-white">
-            {{ item.step }}
-          </span>
-          <p class="mt-2.5 text-sm font-bold text-slate-800">{{ item.title }}</p>
-          <p class="mt-1 text-xs leading-relaxed text-slate-600">{{ item.detail }}</p>
+          <div class="flex items-center gap-2.5">
+            <span class="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary-700 text-xs font-bold text-white">
+              {{ item.step }}
+            </span>
+            <p class="text-sm font-bold text-slate-900">{{ item.title }}</p>
+          </div>
+          <p class="mt-2 text-xs leading-relaxed text-slate-700">{{ item.summary }}</p>
+          <ul class="mt-2.5 list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-slate-600">
+            <li v-for="(hl, idx) in item.highlights" :key="idx">{{ hl }}</li>
+          </ul>
         </RouterLink>
       </div>
     </section>
 
-    <!-- 9-Table Schema Cards -->
+    <!-- 2. Quick Tips & System Highlights -->
+    <section class="card space-y-3">
+      <div class="flex items-center gap-2">
+        <Lightbulb class="size-5 text-primary-700" aria-hidden="true" />
+        <div>
+          <p class="section-label">{{ tr('เคล็ดลับการใช้งานระบบ', 'QUICK TIPS & NAVIGATION') }}</p>
+          <h2 class="text-base font-bold text-slate-900">{{ tr('ฟีเจอร์อำนวยความสะดวกที่ควรรู้', 'Helpful Workspace Features') }}</h2>
+        </div>
+      </div>
+
+      <div class="grid gap-3 md:grid-cols-3">
+        <div
+          v-for="(tip, idx) in quickTips"
+          :key="idx"
+          class="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs"
+        >
+          <p class="font-bold text-primary-900">{{ tip.title }}</p>
+          <p class="mt-1 leading-relaxed text-slate-700">{{ tip.detail }}</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. 9-Table Schema Cards -->
     <section class="space-y-3">
       <div>
         <p class="section-label">{{ tr('โครงสร้างไฟล์นำเข้ามาตรฐาน (9 ตาราง)', 'STANDARD INPUT SCHEMAS (9 TABLES)') }}</p>
-        <h2 class="mt-0.5 text-lg font-bold">{{ tr('คอลัมน์ที่รองรับ พร้อมตัวอย่างและปุ่มดาวน์โหลดเทมเพลต CSV', 'Supported Columns, Sample Previews & CSV Templates') }}</h2>
+        <h2 class="mt-0.5 text-lg font-bold text-slate-900">
+          {{ tr('คอลัมน์ที่รองรับ พร้อมตัวอย่างและปุ่มดาวน์โหลดเทมเพลต CSV', 'Supported Columns, Sample Previews & CSV Templates') }}
+        </h2>
       </div>
 
       <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -136,11 +236,11 @@ function downloadFullSampleXlsx() {
             <div class="flex items-start justify-between gap-2">
               <div class="flex items-center gap-2.5">
                 <div class="icon-tile size-9">
-                  <Table2 class="size-4" />
+                  <Table2 class="size-4" aria-hidden="true" />
                 </div>
                 <div>
-                  <h3 class="text-sm font-bold">{{ tr(schema.labelTh, schema.labelEn) }}</h3>
-                  <p class="text-[11px] font-semibold text-primary-700">{{ schema.key }}.csv</p>
+                  <h3 class="text-sm font-bold text-slate-900">{{ tr(schema.labelTh, schema.labelEn) }}</h3>
+                  <p class="font-mono text-[11px] font-semibold text-primary-700">{{ schema.key }}.csv</p>
                 </div>
               </div>
               <span
@@ -177,7 +277,7 @@ function downloadFullSampleXlsx() {
               class="btn-ghost min-h-9 flex-1 px-3 py-1.5 text-xs"
               @click="openPreview(schema)"
             >
-              <Eye class="size-3.5" />
+              <Eye class="size-3.5" aria-hidden="true" />
               <span>{{ tr('ดูตัวอย่าง', 'Preview') }}</span>
             </button>
             <button
@@ -185,7 +285,7 @@ function downloadFullSampleXlsx() {
               class="btn min-h-9 flex-1 px-3 py-1.5 text-xs"
               @click="downloadTemplateCsv(schema)"
             >
-              <Download class="size-3.5" />
+              <Download class="size-3.5" aria-hidden="true" />
               <span>{{ tr('โหลด CSV', 'Template CSV') }}</span>
             </button>
           </div>
@@ -193,14 +293,14 @@ function downloadFullSampleXlsx() {
       </div>
     </section>
 
-    <!-- Constraints Reference (H1-H12 & S1-S3 + Output CSV) -->
+    <!-- 4. Constraints Reference (H1-H12 & S1-S3 + Output CSV) -->
     <section class="grid gap-5 xl:grid-cols-[1.4fr_1fr]">
       <article class="card space-y-3">
         <div class="flex items-center gap-2">
-          <ShieldCheck class="size-5 text-primary-700" />
+          <ShieldCheck class="size-5 text-primary-700" aria-hidden="true" />
           <div>
             <p class="section-label">{{ tr('ข้อบังคับหลัก (HARD CONSTRAINTS)', 'HARD CONSTRAINTS (H1–H12)') }}</p>
-            <h2 class="text-lg font-bold">{{ tr('เงื่อนไข H1–H12 ที่ห้ามละเมิด', '12 Mandatory Hard Constraints') }}</h2>
+            <h2 class="text-lg font-bold text-slate-900">{{ tr('เงื่อนไข H1–H12 ที่ห้ามละเมิด', '12 Mandatory Hard Constraints') }}</h2>
           </div>
         </div>
         <ul class="grid gap-2 sm:grid-cols-2">
@@ -221,10 +321,10 @@ function downloadFullSampleXlsx() {
       <div class="space-y-5">
         <article class="card space-y-3">
           <div class="flex items-center gap-2">
-            <Sparkles class="size-5 text-primary-700" />
+            <Sparkles class="size-5 text-primary-700" aria-hidden="true" />
             <div>
               <p class="section-label">{{ tr('เงื่อนไขคุณภาพ (SOFT CONSTRAINTS)', 'SOFT CONSTRAINTS (S1–S3)') }}</p>
-              <h2 class="text-lg font-bold">{{ tr('เงื่อนไขควรมี S1–S3', '3 Optimization Objectives') }}</h2>
+              <h2 class="text-lg font-bold text-slate-900">{{ tr('เงื่อนไขควรมี S1–S3', '3 Optimization Objectives') }}</h2>
             </div>
           </div>
           <ul class="space-y-2">
@@ -244,10 +344,10 @@ function downloadFullSampleXlsx() {
 
         <article class="card space-y-3">
           <div class="flex items-center gap-2">
-            <CheckCircle2 class="size-5 text-primary-700" />
+            <CheckCircle2 class="size-5 text-primary-700" aria-hidden="true" />
             <div>
               <p class="section-label">{{ tr('รูปแบบผลลัพธ์มาตรฐาน', 'REQUIRED OUTPUT FORMAT') }}</p>
-              <h2 class="text-base font-bold">{{ tr('คอลัมน์ CSV ผลลัพธ์ (1 แถว = 1 ช่วงเรียน)', 'Output CSV Columns (1 Row = 1 Block)') }}</h2>
+              <h2 class="text-base font-bold text-slate-900">{{ tr('คอลัมน์ CSV ผลลัพธ์ (1 แถว = 1 ช่วงเรียน)', 'Output CSV Columns (1 Row = 1 Block)') }}</h2>
             </div>
           </div>
           <div class="flex flex-wrap gap-1.5">
@@ -264,6 +364,83 @@ function downloadFullSampleXlsx() {
           </p>
         </article>
       </div>
+    </section>
+
+    <!-- 5. Troubleshooting FAQ & Pre-Export Checklist -->
+    <section class="grid gap-5 xl:grid-cols-[1.45fr_1fr]">
+      <article class="card space-y-3">
+        <div class="flex items-center gap-2">
+          <HelpCircle class="size-5 text-primary-700" aria-hidden="true" />
+          <div>
+            <p class="section-label">{{ tr('คำถามที่พบบ่อยและการแก้ปัญหา', 'FAQ & TROUBLESHOOTING') }}</p>
+            <h2 class="text-lg font-bold text-slate-900">{{ tr('คำถามที่พบบ่อยสำหรับครูและฝ่ายวิชาการ', 'Common Questions & Quick Fixes') }}</h2>
+          </div>
+        </div>
+
+        <div class="space-y-2.5">
+          <details
+            v-for="(faq, idx) in guideFaqs"
+            :key="idx"
+            :open="idx === 0"
+            class="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs"
+          >
+            <summary class="cursor-pointer font-bold text-slate-900">
+              {{ faq.q }}
+            </summary>
+            <p class="mt-2 leading-relaxed text-slate-600">{{ faq.a }}</p>
+          </details>
+        </div>
+      </article>
+
+      <article class="card flex flex-col justify-between gap-4">
+        <div class="space-y-3">
+          <div class="flex items-center gap-2">
+            <ClipboardCheck class="size-5 text-primary-700" aria-hidden="true" />
+            <div>
+              <p class="section-label">{{ tr('เช็กลิสต์ความพร้อม', 'PRE-EXPORT CHECKLIST') }}</p>
+              <h2 class="text-lg font-bold text-slate-900">{{ tr('5 ข้อตรวจก่อนส่งออกตารางสอนจริง', '5 Checks Before Official Export') }}</h2>
+            </div>
+          </div>
+
+          <ol class="space-y-2 text-xs">
+            <li
+              v-for="(item, idx) in checklistItems"
+              :key="idx"
+              class="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-slate-700"
+            >
+              <span class="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-primary-700 text-[11px] font-bold text-white">
+                {{ idx + 1 }}
+              </span>
+              <span class="leading-relaxed">{{ item }}</span>
+            </li>
+          </ol>
+        </div>
+
+        <div class="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs">
+          <p class="font-bold text-primary-900">
+            {{ tr('ต้องการเก็บคู่มือไว้อ่านแบบออฟไลน์หรือแจกครูในแผนก?', 'Need an offline copy to share with staff?') }}
+          </p>
+          <p class="mt-1 text-slate-700">
+            {{ tr('ดาวน์โหลดเอกสารคู่มือฉบับ PDF (4 หน้า A4 แนวตั้ง พร้อมตารางโครงสร้างข้อมูล กฎ H1–H12 และ FAQ ครบถ้วน)', 'Download the complete 4-page A4 PDF manual with schemas, H1–H12 rules, and FAQ.') }}
+          </p>
+          <button
+            type="button"
+            class="btn mt-3 min-h-10 w-full px-4 text-xs"
+            :disabled="exportingPdf"
+            @click="handleDownloadGuidePdf"
+          >
+            <Loader2 v-if="exportingPdf" class="size-4 animate-spin" aria-hidden="true" />
+            <FileDown v-else class="size-4" aria-hidden="true" />
+            <span>
+              {{
+                exportingPdf
+                  ? tr(`กำลังสร้าง PDF (${pdfProgress.current}/${pdfProgress.total})...`, `Generating PDF (${pdfProgress.current}/${pdfProgress.total})...`)
+                  : tr('ดาวน์โหลดคู่มือการใช้งาน (.PDF)', 'Download User Manual (.PDF)')
+              }}
+            </span>
+          </button>
+        </div>
+      </article>
     </section>
 
     <!-- Sample Preview Dialog -->
@@ -286,7 +463,7 @@ function downloadFullSampleXlsx() {
             :aria-label="tr('ปิดหน้าต่างตัวอย่าง', 'Close preview dialog')"
             @click="closePreview"
           >
-            <X class="size-4" />
+            <X class="size-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -322,7 +499,7 @@ function downloadFullSampleXlsx() {
             {{ tr('ปิด', 'Close') }}
           </button>
           <button type="button" class="btn min-h-9 px-3.5 py-1.5 text-xs" @click="downloadTemplateCsv(activePreviewSchema)">
-            <Download class="size-3.5" />
+            <Download class="size-3.5" aria-hidden="true" />
             <span>{{ tr('ดาวน์โหลดเทมเพลต CSV', 'Download CSV Template') }}</span>
           </button>
         </div>
