@@ -1,4 +1,5 @@
 import { buildSchedulingContext, crossesLunchBreak } from './diagnostics.js'
+import { auditSchedule } from './scheduleValidator.js'
 
 export const DISPLAY_MIN_PERIODS = 12
 
@@ -69,6 +70,51 @@ export function getEntryKey(entry) {
   return `${entry.section_id}#${entry.meeting_no}`
 }
 
+export function getOriginalBlockId(entry) {
+  return String(entry?.originalBlockId || entry?.splitGroupId || getEntryKey(entry))
+}
+
+export function getSplitGroupId(entry) {
+  return String(entry?.splitGroupId || '')
+}
+
+export function getStableBlockId(entry) {
+  return String(entry?.stableBlockId || getEntryKey(entry))
+}
+
+export function isBlockLockedByConstraint(entry, customConstraints = []) {
+  if (!entry) return false
+  const enabled = (customConstraints || []).filter((c) => c.enabled !== false)
+  const origId = getOriginalBlockId(entry)
+  return enabled.some((c) => {
+    if (c.type !== 'pin_section') return false
+    if (String(c.section_id || '').trim() !== String(entry.section_id || '').trim()) return false
+    const pinnedNo = Number(c.meeting_no) || 1
+    return Number(entry.meeting_no) === pinnedNo || origId === `${c.section_id}#${pinnedNo}`
+  })
+}
+
+export function isBlockSplittable(entry, { tables = null, customConstraints = [] } = {}) {
+  if (!entry) return false
+  const len = Number(entry.length) || 0
+  if (len <= 1) return false
+  if (entry.locked === true || entry.isLocked === true || entry.protected === true) return false
+  if (isBlockLockedByConstraint(entry, customConstraints)) return false
+
+  const startP = Number(entry.start_period) || 1
+  if (crossesLunchBreak(startP, len)) return false
+
+  if (tables) {
+    const ctx = buildSchedulingContext(tables)
+    if (!ctx.sectionMap.has(entry.section_id)) return false
+    for (let p = startP; p < startP + len; p += 1) {
+      const ts = ctx.slotMap.get(`${entry.day}|${p}`)
+      if (ts && !ts.isAvailable) return false
+    }
+  }
+  return true
+}
+
 /**
  * Enrich raw schedule entries with section, subject, teacher, room, and extra-student details.
  */
@@ -97,6 +143,9 @@ export function enrichScheduleEntries(tables, entries = []) {
     return {
       ...e,
       key: getEntryKey(e),
+      originalBlockId: e.originalBlockId || undefined,
+      splitGroupId: e.splitGroupId || undefined,
+      stableBlockId: e.stableBlockId || getEntryKey(e),
       start_period: startP,
       length: len,
       end_period: endP,
@@ -255,25 +304,40 @@ export function evaluateMoveTarget({
   const movingKey = getEntryKey(movingEntry)
   const others = allEntries.filter((e) => getEntryKey(e) !== movingKey)
 
-  // Check H10 (same section cannot have two non-split meetings on the same day unless split siblings)
-  // Note: If user split a block into adjacent pieces on the same day, allow moving within same day only if adjacent or distinct meeting
+  // Check H10: allow same-day placement ONLY if moving next to an adjacent sibling from the SAME splitGroupId
+  // without crossing lunch break; distinct unrelated meetings on the same day violate H10.
+  const movingSplitGroup = getSplitGroupId(movingEntry)
   const sameSectionSameDay = others.filter(
     (e) => e.section_id === movingEntry.section_id && e.day === targetDay,
   )
-  // Allow same day ONLY if it's adjacent (so user can re-position split blocks cleanly) or disallow distinct multi-day meetings
-  const hasNonAdjacentSameDay = sameSectionSameDay.some((other) => {
-    const oStart = Number(other.start_period)
-    const oEnd = oStart + Number(other.length) - 1
-    return !(endP + 1 === oStart || oEnd + 1 === startP)
-  })
-  if (hasNonAdjacentSameDay) {
-    return {
-      valid: false,
-      ruleId: 'H10',
-      shortTh: 'ซ้ำวัน (H10)',
-      shortEn: 'Same day (H10)',
-      reasonTh: `ตอนเรียน ${sec.section_id} มีช่วงเรียนอื่นในวัน${targetDay}แล้ว (H10)`,
-      reasonEn: `Section ${sec.section_id} already meets on ${targetDay} (H10)`,
+  if (sameSectionSameDay.length > 0) {
+    const combined = [
+      ...sameSectionSameDay.map((o) => ({
+        start: Number(o.start_period),
+        len: Number(o.length),
+        splitGroupId: getSplitGroupId(o),
+      })),
+      { start: startP, len, splitGroupId: movingSplitGroup },
+    ].sort((a, b) => a.start - b.start)
+
+    const allSameSplitGroup =
+      Boolean(movingSplitGroup) && combined.every((item) => item.splitGroupId === movingSplitGroup)
+    const allContiguous = combined.every(
+      (item, idx) =>
+        idx === 0 ||
+        (combined[idx - 1].start + combined[idx - 1].len === item.start &&
+          !crossesLunchBreak(combined[idx - 1].start, combined[idx - 1].len + item.len)),
+    )
+
+    if (!allSameSplitGroup || !allContiguous) {
+      return {
+        valid: false,
+        ruleId: 'H10',
+        shortTh: 'ซ้ำวัน (H10)',
+        shortEn: 'Same day (H10)',
+        reasonTh: `ตอนเรียน ${sec.section_id} มีช่วงเรียนอื่นในวัน${targetDay}แล้ว (H10)`,
+        reasonEn: `Section ${sec.section_id} already meets on ${targetDay} (H10)`,
+      }
     }
   }
 
@@ -441,93 +505,443 @@ export function evaluateMoveTarget({
 }
 
 /**
- * 1-Block Split: peel off 1 period from the end of a multi-period block (length > 1).
+ * General-purpose boundary split: divides a multi-period block at any valid internal offset
+ * (1 <= splitOffset < targetEntry.length), preserving total teaching hours & lineage metadata.
  */
-export function splitBlockByOne(allEntries, targetEntry) {
-  const len = Number(targetEntry.length) || 1
-  if (len <= 1) return null
-  const key = getEntryKey(targetEntry)
-  const maxMeetingNo = allEntries
-    .filter((e) => e.section_id === targetEntry.section_id)
-    .reduce((m, e) => Math.max(m, Number(e.meeting_no) || 0), 0)
-
-  const next = []
-  for (const e of allEntries) {
-    if (getEntryKey(e) === key) {
-      next.push({
-        ...e,
-        length: len - 1,
-      })
-      next.push({
-        section_id: e.section_id,
-        meeting_no: maxMeetingNo + 1,
-        day: e.day,
-        start_period: Number(e.start_period) + (len - 1),
-        length: 1,
-        room_id: e.room_id,
-      })
-    } else {
-      next.push({ ...e })
+export function splitBlockAtBoundary(
+  allEntries,
+  targetEntry,
+  splitOffset,
+  { tables = null, customConstraints = [] } = {},
+) {
+  if (!Array.isArray(allEntries) || !targetEntry) {
+    return {
+      ok: false,
+      reasonCode: 'INVALID_TARGET',
+      reasonTh: 'ไม่พบคาบเรียนที่ต้องการตัดแบ่ง',
+      reasonEn: 'Target lesson block not found.',
     }
   }
-  return next
+
+  const key = getEntryKey(targetEntry)
+  const sourceEntry = allEntries.find((e) => getEntryKey(e) === key)
+  if (!sourceEntry) {
+    return {
+      ok: false,
+      reasonCode: 'NOT_FOUND',
+      reasonTh: 'ไม่พบคาบเรียนนี้ในตารางสอนปัจจุบัน',
+      reasonEn: 'Lesson block no longer exists in the schedule.',
+    }
+  }
+
+  const len = Number(sourceEntry.length) || 0
+  if (len <= 1) {
+    return {
+      ok: false,
+      reasonCode: 'SINGLE_PERIOD',
+      reasonTh: 'ไม่สามารถแบ่งคาบเรียนที่มีความยาว 1 คาบได้',
+      reasonEn: 'Cannot split a single-period lesson.',
+    }
+  }
+
+  if (!isBlockSplittable(sourceEntry, { tables, customConstraints })) {
+    return {
+      ok: false,
+      reasonCode: 'LOCKED_OR_PROTECTED',
+      reasonTh: 'ไม่สามารถแบ่งคาบเรียนที่ถูกล็อกหรือมีเงื่อนไขปักหมุดได้',
+      reasonEn: 'This lesson block is locked or protected and cannot be split.',
+    }
+  }
+
+  const offset = Number(splitOffset)
+  if (!Number.isInteger(offset) || offset < 1 || offset >= len) {
+    return {
+      ok: false,
+      reasonCode: 'INVALID_OFFSET',
+      reasonTh: 'ตำแหน่งรอยต่อที่เลือกไม่สามารถตัดแบ่งได้',
+      reasonEn: 'Invalid split boundary position.',
+    }
+  }
+
+  const startP = Number(sourceEntry.start_period) || 1
+  const rightStart = startP + offset
+  const rightLen = len - offset
+
+  if (crossesLunchBreak(startP, offset) || crossesLunchBreak(rightStart, rightLen)) {
+    return {
+      ok: false,
+      reasonCode: 'LUNCH_BREAK',
+      reasonTh: 'ไม่สามารถแบ่งคาบที่คร่อมเวลาพักกลางวันได้',
+      reasonEn: 'Cannot split across the lunch break.',
+    }
+  }
+
+  // Generate guaranteed collision-free meeting_no and preserve exact origin lineage
+  const usedMeetingNos = new Set(
+    allEntries
+      .filter((e) => e.section_id === sourceEntry.section_id)
+      .map((e) => Number(e.meeting_no) || 0),
+  )
+  let nextMeetingNo = Math.max(0, ...usedMeetingNos) + 1
+  while (usedMeetingNos.has(nextMeetingNo)) nextMeetingNo += 1
+
+  const originalBlockId = getOriginalBlockId(sourceEntry)
+  const splitGroupId = sourceEntry.splitGroupId || originalBlockId
+
+  const firstBlock = {
+    ...sourceEntry,
+    length: offset,
+    originalBlockId,
+    splitGroupId,
+    stableBlockId: sourceEntry.stableBlockId || `${sourceEntry.section_id}#${sourceEntry.meeting_no}`,
+  }
+
+  const secondBlock = {
+    section_id: sourceEntry.section_id,
+    meeting_no: nextMeetingNo,
+    day: sourceEntry.day,
+    start_period: rightStart,
+    length: rightLen,
+    room_id: sourceEntry.room_id,
+    originalBlockId,
+    splitGroupId,
+    stableBlockId: `${originalBlockId}.m${nextMeetingNo}`,
+  }
+
+  const nextEntries = []
+  for (const e of allEntries) {
+    if (getEntryKey(e) === key) {
+      nextEntries.push(firstBlock)
+      nextEntries.push(secondBlock)
+    } else {
+      nextEntries.push({ ...e })
+    }
+  }
+
+  if (tables) {
+    const beforeAudit = auditSchedule(tables, allEntries, customConstraints)
+    const afterAudit = auditSchedule(tables, nextEntries, customConstraints)
+    if (afterAudit.totalHardViolations > beforeAudit.totalHardViolations) {
+      return {
+        ok: false,
+        reasonCode: 'CONSTRAINT_VIOLATION',
+        reasonTh: 'ไม่สามารถแบ่งคาบได้เนื่องจากขัดกับข้อบังคับของตารางสอน',
+        reasonEn: 'Cannot split: this operation violates a hard scheduling constraint.',
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    entries: nextEntries,
+    firstBlock,
+    secondBlock,
+    originalLength: len,
+  }
 }
 
 /**
- * Find an adjacent block of the same section on the same day & same room that can be merged
- * without crossing lunch break (P4 -> P5).
+ * 1-Block Split (backward-compatible helper): peels off 1 period from the end of a block.
  */
-export function findMergeablePartner(allEntries, targetEntry) {
-  const tStart = Number(targetEntry.start_period)
-  const tEnd = tStart + Number(targetEntry.length) - 1
-  const tKey = getEntryKey(targetEntry)
-
-  return (
-    allEntries.find((other) => {
-      if (getEntryKey(other) === tKey) return false
-      if (other.section_id !== targetEntry.section_id) return false
-      if (other.day !== targetEntry.day) return false
-      if (other.room_id !== targetEntry.room_id) return false
-
-      const oStart = Number(other.start_period)
-      const oEnd = oStart + Number(other.length) - 1
-      const adjacentRight = tEnd + 1 === oStart
-      const adjacentLeft = oEnd + 1 === tStart
-      if (!adjacentRight && !adjacentLeft) return false
-
-      const mergedStart = Math.min(tStart, oStart)
-      const mergedLen = Number(targetEntry.length) + Number(other.length)
-      return !crossesLunchBreak(mergedStart, mergedLen)
-    }) || null
-  )
+export function splitBlockByOne(allEntries, targetEntry, opts = {}) {
+  const len = Number(targetEntry?.length) || 1
+  if (len <= 1) return null
+  const res = splitBlockAtBoundary(allEntries, targetEntry, len - 1, opts)
+  return res.ok ? res.entries : null
 }
 
-export function mergeTwoBlocks(allEntries, entryA, entryB) {
-  const keyA = getEntryKey(entryA)
-  const keyB = getEntryKey(entryB)
-  const start = Math.min(Number(entryA.start_period), Number(entryB.start_period))
-  const length = Number(entryA.length) + Number(entryB.length)
-  const keepMeetingNo = Math.min(Number(entryA.meeting_no), Number(entryB.meeting_no))
+/**
+ * Evaluate whether two blocks are eligible to merge under ALL Section 11 rules.
+ */
+export function evaluateMergePair(
+  entryA,
+  entryB,
+  { tables = null, allEntries = null, customConstraints = [], requireSameLineage = true } = {},
+) {
+  if (!entryA || !entryB || getEntryKey(entryA) === getEntryKey(entryB)) {
+    return {
+      eligible: false,
+      reasonCode: 'SAME_BLOCK',
+      reasonTh: 'ต้องเลือกคาบเรียน 2 ช่วงที่แตกต่างกัน',
+      reasonEn: 'Two distinct lesson blocks are required.',
+    }
+  }
+
+  if (entryA.section_id !== entryB.section_id) {
+    return {
+      eligible: false,
+      reasonCode: 'DIFFERENT_SECTION',
+      reasonTh: 'ไม่สามารถรวมคาบเรียนจากคนละตอนเรียนได้',
+      reasonEn: 'Cannot merge blocks from different sections.',
+    }
+  }
+
+  if (requireSameLineage) {
+    const grpA = getSplitGroupId(entryA)
+    const grpB = getSplitGroupId(entryB)
+    if (!grpA || !grpB || grpA !== grpB) {
+      return {
+        eligible: false,
+        reasonCode: 'DIFFERENT_LINEAGE',
+        reasonTh: 'รวมได้เฉพาะคาบเรียนที่เคยตัดแบ่งมาจากช่วงเรียนเดียวกันเท่านั้น',
+        reasonEn: 'Only blocks previously split from the same original lesson can be merged.',
+      }
+    }
+  }
+
+  if (entryA.day !== entryB.day) {
+    return {
+      eligible: false,
+      reasonCode: 'DIFFERENT_DAY',
+      reasonTh: 'ไม่สามารถรวมคาบเรียนที่อยู่คนละวันได้',
+      reasonEn: 'Cannot merge blocks on different days.',
+    }
+  }
+
+  if (entryA.room_id !== entryB.room_id) {
+    return {
+      eligible: false,
+      reasonCode: 'DIFFERENT_ROOM',
+      reasonTh: 'ไม่สามารถรวมคาบเรียนที่อยู่คนละห้องได้',
+      reasonEn: 'Cannot merge blocks assigned to different rooms.',
+    }
+  }
+
+  const startA = Number(entryA.start_period)
+  const lenA = Number(entryA.length)
+  const startB = Number(entryB.start_period)
+  const lenB = Number(entryB.length)
+  const leftBlock = startA <= startB ? entryA : entryB
+  const rightBlock = startA <= startB ? entryB : entryA
+  const leftStart = Number(leftBlock.start_period)
+  const leftLen = Number(leftBlock.length)
+  const rightStart = Number(rightBlock.start_period)
+  const rightLen = Number(rightBlock.length)
+
+  if (leftStart + leftLen !== rightStart) {
+    return {
+      eligible: false,
+      reasonCode: 'NOT_ADJACENT',
+      reasonTh: 'ไม่สามารถรวมคาบได้ เนื่องจากคาบเรียนไม่ติดกัน',
+      reasonEn: 'Cannot merge because the lesson blocks are not adjacent.',
+    }
+  }
+
+  const mergedLength = leftLen + rightLen
+  if (crossesLunchBreak(leftStart, mergedLength)) {
+    return {
+      eligible: false,
+      reasonCode: 'LUNCH_BREAK',
+      reasonTh: 'ไม่สามารถรวมคาบข้ามเวลาพักกลางวันได้',
+      reasonEn: 'Cannot merge blocks across the lunch break.',
+    }
+  }
+
+  if (tables) {
+    const ctx = buildSchedulingContext(tables)
+    const sec = ctx.sectionMap.get(leftBlock.section_id)
+    if (!sec) {
+      return {
+        eligible: false,
+        reasonCode: 'SECTION_MISSING',
+        reasonTh: 'ไม่พบข้อมูลตอนเรียน',
+        reasonEn: 'Section not found.',
+      }
+    }
+    for (let p = leftStart; p < leftStart + mergedLength; p += 1) {
+      const ts = ctx.slotMap.get(`${leftBlock.day}|${p}`)
+      if (!ts || !ts.isAvailable) {
+        return {
+          eligible: false,
+          reasonCode: 'UNAVAILABLE_SLOT',
+          reasonTh: 'ไม่สามารถรวมคาบผ่านช่วงเวลาที่ปิดใช้งานได้',
+          reasonEn: 'Cannot merge across an unavailable period.',
+        }
+      }
+    }
+  }
+
+  // Verify no hard constraint is broken if full schedule + tables provided
+  if (tables && Array.isArray(allEntries) && allEntries.length > 0) {
+    const candidate = buildMergedEntriesList(allEntries, leftBlock, rightBlock)
+    const beforeAudit = auditSchedule(tables, allEntries, customConstraints)
+    const afterAudit = auditSchedule(tables, candidate.entries, customConstraints)
+    if (afterAudit.totalHardViolations > beforeAudit.totalHardViolations) {
+      return {
+        eligible: false,
+        reasonCode: 'CONSTRAINT_VIOLATION',
+        reasonTh: 'ไม่สามารถรวมคาบได้เนื่องจากขัดกับข้อบังคับของตารางสอน',
+        reasonEn: 'Cannot merge: this operation violates a hard scheduling constraint.',
+      }
+    }
+  }
+
+  return {
+    eligible: true,
+    leftBlock,
+    rightBlock,
+    mergedStart: leftStart,
+    mergedLength,
+  }
+}
+
+function buildMergedEntriesList(allEntries, leftBlock, rightBlock) {
+  const keyL = getEntryKey(leftBlock)
+  const keyR = getEntryKey(rightBlock)
+  const start = Math.min(Number(leftBlock.start_period), Number(rightBlock.start_period))
+  const length = Number(leftBlock.length) + Number(rightBlock.length)
+  const keepMeetingNo = Math.min(Number(leftBlock.meeting_no), Number(rightBlock.meeting_no))
+  const originalBlockId = leftBlock.originalBlockId || rightBlock.originalBlockId || undefined
+  const splitGroupId = leftBlock.splitGroupId || rightBlock.splitGroupId || undefined
+
+  // Check if any OTHER sibling block still remains in the same splitGroupId after merging these two
+  const hasRemainingSibling =
+    Boolean(splitGroupId) &&
+    allEntries.some(
+      (e) => getEntryKey(e) !== keyL && getEntryKey(e) !== keyR && getSplitGroupId(e) === splitGroupId,
+    )
+
+  const mergedBlock = {
+    section_id: leftBlock.section_id,
+    meeting_no: keepMeetingNo,
+    day: leftBlock.day,
+    start_period: start,
+    length,
+    room_id: leftBlock.room_id,
+    ...(originalBlockId ? { originalBlockId } : {}),
+    ...(hasRemainingSibling && splitGroupId ? { splitGroupId } : {}),
+    stableBlockId: leftBlock.stableBlockId || `${leftBlock.section_id}#${keepMeetingNo}`,
+  }
 
   const next = []
   let inserted = false
   for (const e of allEntries) {
     const k = getEntryKey(e)
-    if (k === keyA || k === keyB) {
+    if (k === keyL || k === keyR) {
       if (!inserted) {
-        next.push({
-          section_id: entryA.section_id,
-          meeting_no: keepMeetingNo,
-          day: entryA.day,
-          start_period: start,
-          length,
-          room_id: entryA.room_id,
-        })
+        next.push(mergedBlock)
         inserted = true
       }
     } else {
       next.push({ ...e })
     }
   }
-  return next
+  return { entries: next, mergedBlock }
+}
+
+/**
+ * Find every unique eligible adjacent split-block merge boundary in the given visible entries.
+ * Each boundary pair is counted exactly once.
+ */
+export function findEligibleMergeBoundaries(
+  visibleEntries = [],
+  { tables = null, allEntries = null, customConstraints = [] } = {},
+) {
+  const byDay = new Map()
+  for (const e of visibleEntries || []) {
+    if (!e?.day) continue
+    if (!byDay.has(e.day)) byDay.set(e.day, [])
+    byDay.get(e.day).push(e)
+  }
+
+  const boundaries = []
+  const seenPairs = new Set()
+
+  for (const [day, list] of byDay.entries()) {
+    const sorted = [...list].sort(
+      (a, b) => Number(a.start_period) - Number(b.start_period) || Number(a.meeting_no) - Number(b.meeting_no),
+    )
+    for (let i = 0; i < sorted.length; i += 1) {
+      const left = sorted[i]
+      const leftEnd = Number(left.start_period) + Number(left.length) - 1
+      for (let j = i + 1; j < sorted.length; j += 1) {
+        const right = sorted[j]
+        if (Number(right.start_period) > leftEnd + 1) break
+        if (Number(right.start_period) !== leftEnd + 1) continue
+
+        const pairId = `${getEntryKey(left)}::${getEntryKey(right)}`
+        if (seenPairs.has(pairId)) continue
+
+        const check = evaluateMergePair(left, right, {
+          tables,
+          allEntries,
+          customConstraints,
+          requireSameLineage: true,
+        })
+        if (check.eligible) {
+          seenPairs.add(pairId)
+          boundaries.push({
+            id: pairId,
+            day,
+            room_id: left.room_id,
+            boundaryAfterPeriod: leftEnd,
+            leftEntry: left,
+            rightEntry: right,
+            leftKey: getEntryKey(left),
+            rightKey: getEntryKey(right),
+            leftLength: Number(left.length),
+            rightLength: Number(right.length),
+            mergedLength: check.mergedLength,
+          })
+        }
+      }
+    }
+  }
+  return boundaries
+}
+
+/**
+ * Strict lineage-validated merge for Merge Mode.
+ */
+export function mergeSplitBlocks(
+  allEntries,
+  entryA,
+  entryB,
+  { tables = null, customConstraints = [] } = {},
+) {
+  const check = evaluateMergePair(entryA, entryB, {
+    tables,
+    allEntries,
+    customConstraints,
+    requireSameLineage: true,
+  })
+  if (!check.eligible) {
+    return {
+      ok: false,
+      reasonCode: check.reasonCode,
+      reasonTh: check.reasonTh,
+      reasonEn: check.reasonEn,
+    }
+  }
+  const { entries, mergedBlock } = buildMergedEntriesList(allEntries, check.leftBlock, check.rightBlock)
+  return {
+    ok: true,
+    entries,
+    mergedBlock,
+    leftLength: Number(check.leftBlock.length),
+    rightLength: Number(check.rightBlock.length),
+    mergedLength: check.mergedLength,
+  }
+}
+
+/**
+ * Find an adjacent block of the same section on the same day & same room that can be merged
+ * without crossing lunch break (P4 -> P5). Used by normal detail dialog manual merge.
+ */
+export function findMergeablePartner(allEntries, targetEntry, { requireSameLineage = false } = {}) {
+  const tKey = getEntryKey(targetEntry)
+  return (
+    allEntries.find((other) => {
+      if (getEntryKey(other) === tKey) return false
+      return evaluateMergePair(targetEntry, other, { requireSameLineage }).eligible
+    }) || null
+  )
+}
+
+export function mergeTwoBlocks(allEntries, entryA, entryB) {
+  const startA = Number(entryA.start_period)
+  const startB = Number(entryB.start_period)
+  const left = startA <= startB ? entryA : entryB
+  const right = startA <= startB ? entryB : entryA
+  return buildMergedEntriesList(allEntries, left, right).entries
 }

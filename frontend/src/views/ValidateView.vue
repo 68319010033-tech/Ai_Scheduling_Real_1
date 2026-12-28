@@ -14,7 +14,6 @@ import {
   ExternalLink,
   Filter,
   RefreshCw,
-  Save,
   Search,
   Trash2,
   Undo2,
@@ -22,6 +21,7 @@ import {
   Wand2,
 } from 'lucide-vue-next'
 import ActionModal from '../components/ActionModal.vue'
+import SavedLibraryBar from '../components/SavedLibraryBar.vue'
 import WorkflowHeader from '../components/WorkflowHeader.vue'
 import { applySelectedAutoFixes, applySingleAutoFix } from '../lib/autoCorrect'
 import { downloadCsvFile } from '../lib/csv'
@@ -54,8 +54,8 @@ const currentPage = ref(1)
 const focusedCellKey = ref('')
 const showCleansingLog = ref(false)
 const showTableEditor = ref(false)
-const saveCleanName = ref('')
-const saveCleanNotice = ref('')
+const libraryBusy = ref(false)
+const libraryNotice = ref({ tone: '', th: '', en: '' })
 const modalRef = ref(null)
 
 const validation = ref({
@@ -353,25 +353,92 @@ async function handleBackendAutoClean() {
   }
 }
 
-async function handleSaveCleanedDataset() {
-  const name = saveCleanName.value.trim()
-  if (!name) return
-  const saved = await dataset.saveCurrentSnapshot(name)
-  if (saved) {
-    saveCleanName.value = ''
-    saveCleanNotice.value = tr(`บันทึกชุดข้อมูล '${saved.name}' เรียบร้อยแล้ว`, `Saved dataset '${saved.name}'.`)
-    setTimeout(() => {
-      saveCleanNotice.value = ''
-    }, 4000)
+const validatedLibraryItems = computed(() =>
+  (dataset.savedDatasets || []).map((item) => {
+    const isValidated = Boolean(item.validated === true || (item.backendId && item.status === 'clean' && !item.isDraft))
+    return {
+      ...item,
+      badgeTh: isValidated ? 'ผ่านตรวจสอบแล้ว' : 'ยังไม่ตรวจสอบ',
+      badgeEn: isValidated ? 'Validated' : 'Unvalidated',
+      badgeTone: isValidated ? 'emerald' : 'amber',
+    }
+  }),
+)
+
+async function handleSaveCleanedDataset(name) {
+  const cleanName = String(name || '').trim()
+  if (!cleanName || libraryBusy.value) return
+  libraryBusy.value = true
+  libraryNotice.value = { tone: '', th: '', en: '' }
+  try {
+    const saved = await dataset.saveCurrentSnapshot(cleanName)
+    if (saved) {
+      libraryNotice.value = {
+        tone: 'success',
+        th: `บันทึกชุดข้อมูล '${saved.name}' ลงคลังเรียบร้อยแล้ว`,
+        en: `Saved validated dataset '${saved.name}' to library.`,
+      }
+    } else {
+      libraryNotice.value = {
+        tone: 'error',
+        th: 'ไม่สามารถบันทึกชุดข้อมูลได้ กรุณาลองอีกครั้ง',
+        en: 'Could not save dataset snapshot. Please try again.',
+      }
+    }
+  } catch {
+    libraryNotice.value = {
+      tone: 'error',
+      th: 'เกิดข้อผิดพลาดระหว่างบันทึกชุดข้อมูล กรุณาลองอีกครั้ง',
+      en: 'An error occurred while saving the dataset.',
+    }
+  } finally {
+    libraryBusy.value = false
   }
 }
 
-async function handleLoadSavedDataset(event) {
-  const id = event.target?.value
-  if (!id) return
-  const found = dataset.savedDatasets.find((s) => s.id === id)
-  if (found && (await dataset.loadSavedSnapshot(found))) {
+async function handleLoadSavedDataset(item) {
+  if (!item || libraryBusy.value) return
+  libraryBusy.value = true
+  libraryNotice.value = { tone: '', th: '', en: '' }
+  try {
+    const ok = await dataset.loadSavedSnapshot(item)
+    if (!ok) {
+      libraryNotice.value = {
+        tone: 'error',
+        th: `ไม่สามารถโหลดชุดข้อมูล '${item.name}' ได้ ชุดข้อมูลปัจจุบันยังคงอยู่ครบถ้วน`,
+        en: `Unable to load '${item.name}'. Your current dataset was preserved.`,
+      }
+      return
+    }
     runValidation(true)
+    libraryNotice.value = {
+      tone: 'success',
+      th: `โหลดชุดข้อมูล '${item.name}' และตรวจสอบข้อมูลซ้ำเรียบร้อยแล้ว`,
+      en: `Loaded '${item.name}' and re-ran validation.`,
+    }
+  } catch {
+    libraryNotice.value = {
+      tone: 'error',
+      th: `ไม่สามารถโหลดชุดข้อมูล '${item.name}' ได้ กรุณาลองอีกครั้ง`,
+      en: `Failed to load '${item.name}'. Please try again.`,
+    }
+  } finally {
+    libraryBusy.value = false
+  }
+}
+
+async function handleDeleteSavedDataset(item) {
+  if (!item || libraryBusy.value) return
+  libraryBusy.value = true
+  try {
+    await dataset.deleteSavedSnapshot(item)
+    libraryNotice.value = {
+      tone: 'info',
+      th: `ลบ '${item.name}' ออกจากคลังแล้ว`,
+      en: `Deleted '${item.name}' from library.`,
+    }
+  } finally {
+    libraryBusy.value = false
   }
 }
 
@@ -390,6 +457,7 @@ function getColumnOptions(tableKey, col) {
 
 onMounted(() => {
   dataset.hydrateForAccount()
+  dataset.refreshBackendDatasets().catch(() => {})
   if (dataset.hasAnyData) {
     runValidation(true)
     if (validation.value.manualCount > 0) {
@@ -815,44 +883,21 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- Optional Save Cleaned Snapshot (Secondary tool when passed) -->
-      <section v-if="validation.passed && dataset.allTablesLoaded" class="card space-y-3">
-        <p class="text-sm font-bold text-slate-900">
-          {{ tr('บันทึกชุดข้อมูลที่ผ่านการตรวจแล้ว (ไม่บังคับ)', 'Save validated dataset snapshot (optional)') }}
-        </p>
-        <form class="flex flex-col gap-2 sm:flex-row sm:items-center" @submit.prevent="handleSaveCleanedDataset">
-          <input
-            v-model="saveCleanName"
-            type="text"
-            :aria-label="tr('ชื่อชุดข้อมูลที่จะบันทึก', 'Dataset name to save')"
-            :placeholder="tr('เช่น ชุดข้อมูลพร้อมใช้ เทอม 1/2569', 'e.g. Clean Term 1/2026')"
-            class="min-h-11 flex-1 rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900"
-          />
-          <button type="submit" class="btn-ghost min-h-11 px-4 text-xs" :disabled="!saveCleanName.trim()">
-            <Save class="size-4" aria-hidden="true" />
-            <span>{{ tr('บันทึกลงคลัง', 'Save to library') }}</span>
-          </button>
-        </form>
-        <p v-if="saveCleanNotice" role="status" aria-live="polite" class="text-xs font-medium text-primary-700">
-          {{ saveCleanNotice }}
-        </p>
-        <div v-if="dataset.savedDatasets.length > 0" class="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3 text-xs">
-          <label for="saved-ds-select" class="font-semibold text-slate-600">
-            {{ tr('สลับชุดข้อมูลที่บันทึกไว้:', 'Switch saved dataset:') }}
-          </label>
-          <select
-            id="saved-ds-select"
-            :value="dataset.activeSavedId"
-            class="min-h-10 rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900"
-            @change="handleLoadSavedDataset"
-          >
-            <option value="">{{ tr('-- เลือกชุดข้อมูล --', '-- Select dataset --') }}</option>
-            <option v-for="item in dataset.savedDatasets" :key="item.id" :value="item.id">
-              {{ item.name }} ({{ item.meta }})
-            </option>
-          </select>
-        </div>
-      </section>
+      <!-- Standardized Validated Dataset Library (matches Upload & Timetable SavedLibraryBar) -->
+      <SavedLibraryBar
+        v-if="validation.passed && dataset.allTablesLoaded"
+        :title="tr('คลังชุดข้อมูลที่ผ่านการตรวจสอบ', 'Validated Dataset Library')"
+        :placeholder="tr('ตั้งชื่อชุดข้อมูล เช่น เทอม 1/2569', 'Dataset name, e.g. Term 1/2026')"
+        :items="validatedLibraryItems"
+        :active-id="dataset.activeSavedId"
+        :can-save="validation.passed && dataset.allTablesLoaded"
+        :external-feedback="true"
+        :status-notice="libraryNotice"
+        :busy="libraryBusy"
+        @save="handleSaveCleanedDataset"
+        @load="handleLoadSavedDataset"
+        @delete="handleDeleteSavedDataset"
+      />
 
       <!-- Collapsible Inline 9-Table Data Editor (Auto-opens on "Go to row" or manual errors) -->
       <section class="card space-y-4">

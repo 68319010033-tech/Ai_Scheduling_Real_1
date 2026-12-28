@@ -923,11 +923,14 @@ export const useDatasetStore = defineStore('dataset', () => {
     }
 
     const nowIso = new Date().toISOString()
+    const isValidatedSnapshot = Boolean(validationState.value?.status === 'passed' && allTablesLoaded.value)
     const snapshot = {
       id: `snap-${Date.now()}`,
       name: cleanName,
       semester: workspaceLabel.value,
       archived: false,
+      validated: isValidatedSnapshot,
+      status: isValidatedSnapshot ? 'clean' : 'unchecked',
       version: datasetVersion.value,
       meta: `${loadedCount.value}/9 ตาราง • ${summaryCounts.value.sections} ตอนเรียน`,
       updatedAtIso: nowIso,

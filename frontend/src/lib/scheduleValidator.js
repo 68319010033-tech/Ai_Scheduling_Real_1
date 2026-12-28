@@ -17,7 +17,7 @@ export function auditSchedule(tables, entries = [], customConstraints = [], soft
   const groupSlot = new Map()
   const studentSlot = new Map()
 
-  const sectionDays = new Map() // section_id -> Set<day>
+  const sectionDayEntries = new Map() // `${section_id}|${day}` -> Array<entry>
   const sectionScheduledPeriods = new Map() // section_id -> total periods
   const teacherDayPeriods = new Map() // `${tid}|${day}` -> count
   const teacherWeekPeriods = new Map() // tid -> count
@@ -55,14 +55,14 @@ export function auditSchedule(tables, entries = [], customConstraints = [], soft
       violationsByRule.H9.push(`${sec.section_id} ช่วงที่ ${entry.meeting_no}: ${day} คาบ ${startP}–${endP} คร่อมพักกลางวันหรืออยู่นอกช่วงคาบ`)
     }
 
-    // H10: Multi-meeting distinct days
-    if (!sectionDays.has(sec.section_id)) sectionDays.set(sec.section_id, new Set())
-    const sDays = sectionDays.get(sec.section_id)
-    if (sDays.has(day)) {
-      violationsByRule.H10.push(`${sec.section_id}: จัดหลายช่วงในวัน ${day} ซ้ำกัน`)
-    } else {
-      sDays.add(day)
-    }
+    // H10 tracking (checked after loop so contiguous split siblings sharing the same splitGroupId on one day are allowed)
+    const sdKey = `${sec.section_id}|${day}`
+    if (!sectionDayEntries.has(sdKey)) sectionDayEntries.set(sdKey, [])
+    sectionDayEntries.get(sdKey).push({
+      ...entry,
+      start_period: startP,
+      length: len,
+    })
 
     sectionScheduledPeriods.set(sec.section_id, (sectionScheduledPeriods.get(sec.section_id) || 0) + len)
     teacherDayPeriods.set(`${sec.teacher_id}|${day}`, (teacherDayPeriods.get(`${sec.teacher_id}|${day}`) || 0) + len)
@@ -127,6 +127,24 @@ export function auditSchedule(tables, entries = [], customConstraints = [], soft
           studentSlot.set(sKey, entry)
         }
       }
+    }
+  }
+
+  // H10: Multi-meeting distinct days (allow contiguous same-lineage split siblings on the same day)
+  for (const [sdKey, list] of sectionDayEntries.entries()) {
+    if (list.length <= 1) continue
+    const [secId, day] = sdKey.split('|')
+    const sorted = [...list].sort((a, b) => a.start_period - b.start_period)
+    const firstGroup = sorted[0].splitGroupId || ''
+    const allSameSplitGroup = Boolean(firstGroup) && sorted.every((item) => item.splitGroupId === firstGroup)
+    const allContiguous = sorted.every(
+      (item, idx) =>
+        idx === 0 ||
+        (sorted[idx - 1].start_period + sorted[idx - 1].length === item.start_period &&
+          !crossesLunchBreak(sorted[idx - 1].start_period, sorted[idx - 1].length + item.length)),
+    )
+    if (!allSameSplitGroup || !allContiguous) {
+      violationsByRule.H10.push(`${secId}: จัดหลายช่วงในวัน ${day} ซ้ำกัน`)
     }
   }
 

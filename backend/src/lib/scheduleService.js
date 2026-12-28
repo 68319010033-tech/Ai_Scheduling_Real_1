@@ -69,6 +69,9 @@ export function enrichAndFilterEntries(tables, entries, filters = {}) {
       teacher_name: teacher.teacher_name || null,
       group_ids: groupList,
       total_students: sec.total_students ?? null,
+      ...(e.originalBlockId ? { originalBlockId: e.originalBlockId } : {}),
+      ...(e.splitGroupId ? { splitGroupId: e.splitGroupId } : {}),
+      ...(e.stableBlockId ? { stableBlockId: e.stableBlockId } : {}),
     };
 
     if (filters.day && String(item.day) !== String(filters.day).trim()) continue;
@@ -89,6 +92,120 @@ export function enrichAndFilterEntries(tables, entries, filters = {}) {
 }
 
 export function applyManualEntryEdit({ schedule, tables, patch }) {
+  const operation = String(patch.operation || 'move').trim().toLowerCase();
+  const nextEntries = structuredClone(schedule.entries || []);
+
+  if (operation === 'split') {
+    const secId = String(patch.section_id || '').trim();
+    const meetingNo = parseStrictInt(patch.meeting_no);
+    const splitOffset = parseStrictInt(patch.split_offset);
+
+    if (!secId || !meetingNo.ok || meetingNo.value < 1) {
+      throw new AppError(400, 'INVALID_EDIT_TARGET', 'section_id and positive integer meeting_no are required');
+    }
+    const targetIdx = nextEntries.findIndex(
+      (e) => String(e.section_id) === secId && Number(e.meeting_no) === meetingNo.value,
+    );
+    if (targetIdx === -1) {
+      throw new AppError(404, 'MEETING_NOT_FOUND', `Meeting (${secId} #${meetingNo.value}) not found in schedule`);
+    }
+
+    const before = { ...nextEntries[targetIdx] };
+    const len = Number(before.length) || 0;
+    if (!splitOffset.ok || splitOffset.value < 1 || splitOffset.value >= len) {
+      throw new AppError(400, 'INVALID_SPLIT_OFFSET', `split_offset must satisfy 1 <= offset < ${len}`);
+    }
+
+    const usedNos = new Set(
+      nextEntries.filter((e) => String(e.section_id) === secId).map((e) => Number(e.meeting_no) || 0),
+    );
+    let newMeetingNo = Math.max(0, ...usedNos) + 1;
+    while (usedNos.has(newMeetingNo)) newMeetingNo += 1;
+
+    const originalBlockId = String(before.originalBlockId || before.splitGroupId || `${secId}#${before.meeting_no}`);
+    const splitGroupId = String(before.splitGroupId || originalBlockId);
+    const firstBlock = {
+      ...before,
+      length: splitOffset.value,
+      originalBlockId,
+      splitGroupId,
+      stableBlockId: before.stableBlockId || `${secId}#${before.meeting_no}`,
+    };
+    const secondBlock = {
+      section_id: secId,
+      meeting_no: newMeetingNo,
+      day: before.day,
+      start_period: Number(before.start_period) + splitOffset.value,
+      length: len - splitOffset.value,
+      room_id: before.room_id,
+      originalBlockId,
+      splitGroupId,
+      stableBlockId: `${originalBlockId}.m${newMeetingNo}`,
+    };
+
+    nextEntries.splice(targetIdx, 1, firstBlock, secondBlock);
+    const validation = validateSchedule(tables, nextEntries);
+    return { before, after: [firstBlock, secondBlock], nextEntries, validation };
+  }
+
+  if (operation === 'merge') {
+    const secId = String(patch.section_id || '').trim();
+    const leftNo = parseStrictInt(patch.left_meeting_no);
+    const rightNo = parseStrictInt(patch.right_meeting_no);
+    if (!secId || !leftNo.ok || !rightNo.ok || leftNo.value === rightNo.value) {
+      throw new AppError(400, 'INVALID_MERGE_TARGET', 'section_id and distinct left_meeting_no / right_meeting_no are required');
+    }
+
+    const idxA = nextEntries.findIndex((e) => String(e.section_id) === secId && Number(e.meeting_no) === leftNo.value);
+    const idxB = nextEntries.findIndex((e) => String(e.section_id) === secId && Number(e.meeting_no) === rightNo.value);
+    if (idxA === -1 || idxB === -1) {
+      throw new AppError(404, 'MEETING_NOT_FOUND', 'One or both blocks to merge were not found in schedule');
+    }
+
+    const a = nextEntries[idxA];
+    const b = nextEntries[idxB];
+    const left = Number(a.start_period) <= Number(b.start_period) ? a : b;
+    const right = Number(a.start_period) <= Number(b.start_period) ? b : a;
+
+    if (!left.splitGroupId || left.splitGroupId !== right.splitGroupId) {
+      throw new AppError(422, 'INVALID_MERGE_LINEAGE', 'Only blocks split from the same original lesson can be merged');
+    }
+    if (left.day !== right.day || left.room_id !== right.room_id) {
+      throw new AppError(422, 'INVALID_MERGE_TARGET', 'Blocks must be on the same day and in the same room');
+    }
+    if (Number(left.start_period) + Number(left.length) !== Number(right.start_period)) {
+      throw new AppError(422, 'INVALID_MERGE_ADJACENCY', 'Blocks must be directly adjacent in time');
+    }
+    const mergedLen = Number(left.length) + Number(right.length);
+    if (Number(left.start_period) <= 4 && Number(left.start_period) + mergedLen - 1 >= 5) {
+      throw new AppError(422, 'INVALID_MERGE_LUNCH', 'Cannot merge blocks across lunch break');
+    }
+
+    const keepNo = Math.min(Number(left.meeting_no), Number(right.meeting_no));
+    const hasOtherSibling = nextEntries.some(
+      (e, i) => i !== idxA && i !== idxB && e.splitGroupId && e.splitGroupId === left.splitGroupId,
+    );
+    const merged = {
+      section_id: secId,
+      meeting_no: keepNo,
+      day: left.day,
+      start_period: Number(left.start_period),
+      length: mergedLen,
+      room_id: left.room_id,
+      ...(left.originalBlockId ? { originalBlockId: left.originalBlockId } : {}),
+      ...(hasOtherSibling ? { splitGroupId: left.splitGroupId } : {}),
+      stableBlockId: left.stableBlockId || `${secId}#${keepNo}`,
+    };
+
+    const firstIdx = Math.min(idxA, idxB);
+    const secondIdx = Math.max(idxA, idxB);
+    nextEntries.splice(secondIdx, 1);
+    nextEntries.splice(firstIdx, 1, merged);
+
+    const validation = validateSchedule(tables, nextEntries);
+    return { before: [left, right], after: merged, nextEntries, validation };
+  }
+
   const secId = String(patch.section_id || '').trim();
   const meetingNo = parseStrictInt(patch.meeting_no);
   const day = String(patch.day || '').trim();
@@ -102,7 +219,6 @@ export function applyManualEntryEdit({ schedule, tables, patch }) {
     throw new AppError(400, 'INVALID_EDIT_VALUES', 'Valid day, start_period (1..8), and room_id are required');
   }
 
-  const nextEntries = structuredClone(schedule.entries || []);
   const targetIdx = nextEntries.findIndex(
     (e) => String(e.section_id) === secId && Number(e.meeting_no) === meetingNo.value,
   );

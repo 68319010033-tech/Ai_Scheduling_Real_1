@@ -303,18 +303,33 @@ export function validateSchedule(tables, entries = []) {
       continue;
     }
 
-    const actualBlocks = list.map((m) => m.length).sort((a, b) => b - a);
+    const totalScheduled = list.reduce((sum, m) => sum + (Number(m.length) || 0), 0);
+    const hasSplitLineage = list.some((m) => Boolean(m.splitGroupId));
+    // Collapse blocks sharing an explicit splitGroupId so splitting 4 -> 2+2 still preserves expected total & lineage
+    const collapsedBlocks = hasSplitLineage
+      ? (() => {
+          const byGroup = new Map();
+          const singles = [];
+          for (const m of list) {
+            if (m.splitGroupId) {
+              byGroup.set(m.splitGroupId, (byGroup.get(m.splitGroupId) || 0) + m.length);
+            } else {
+              singles.push(m.length);
+            }
+          }
+          return [...singles, ...byGroup.values()].sort((a, b) => b - a);
+        })()
+      : list.map((m) => m.length).sort((a, b) => b - a);
     const expectedBlocks = [...sec.expectedBlocks].sort((a, b) => b - a);
-    const totalScheduled = actualBlocks.reduce((a, b) => a + b, 0);
 
     if (
       totalScheduled !== sec.periods_per_week ||
-      actualBlocks.length !== expectedBlocks.length ||
-      actualBlocks.some((v, i) => v !== expectedBlocks[i])
+      collapsedBlocks.length !== expectedBlocks.length ||
+      collapsedBlocks.some((v, i) => v !== expectedBlocks[i])
     ) {
       addViolation(
         'H12',
-        `Section ${secId} scheduled blocks [${actualBlocks.join('+')}] (total=${totalScheduled}) != expected [${expectedBlocks.join('+')}] (total=${sec.periods_per_week})`,
+        `Section ${secId} scheduled blocks [${collapsedBlocks.join('+')}] (total=${totalScheduled}) != expected [${expectedBlocks.join('+')}] (total=${sec.periods_per_week})`,
         { section_id: secId },
       );
     } else {
@@ -322,15 +337,29 @@ export function validateSchedule(tables, entries = []) {
     }
 
     // H10: multi-meeting sections must be on distinct days
-    const daysSeen = new Set();
+    // (contiguous same-lineage split siblings on the same day without crossing lunch are allowed)
+    const byDay = new Map();
     for (const m of list) {
-      if (daysSeen.has(m.day)) {
-        addViolation('H10', `Section ${secId} has multiple meetings on the same day (${m.day})`, {
+      if (!byDay.has(m.day)) byDay.set(m.day, []);
+      byDay.get(m.day).push(m);
+    }
+    for (const [day, dayItems] of byDay.entries()) {
+      if (dayItems.length <= 1) continue;
+      const sorted = [...dayItems].sort((a, b) => a.start_period - b.start_period);
+      const firstGroup = sorted[0].splitGroupId || '';
+      const allSameSplitGroup = Boolean(firstGroup) && sorted.every((item) => item.splitGroupId === firstGroup);
+      const allContiguous = sorted.every(
+        (item, i) =>
+          i === 0 ||
+          (sorted[i - 1].start_period + sorted[i - 1].length === item.start_period &&
+            !(sorted[i - 1].start_period <= 4 && item.start_period + item.length - 1 >= 5)),
+      );
+      if (!allSameSplitGroup || !allContiguous) {
+        addViolation('H10', `Section ${secId} has multiple meetings on the same day (${day})`, {
           section_id: secId,
-          day: m.day,
+          day,
         });
       }
-      daysSeen.add(m.day);
     }
   }
 

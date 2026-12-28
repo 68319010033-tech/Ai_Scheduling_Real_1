@@ -366,6 +366,9 @@ export const useScheduleStore = defineStore('schedule', () => {
                   start_period: Number(e.start_period) || 1,
                   length: Number(e.length) || 1,
                   room_id: e.room_id,
+                  ...(e.originalBlockId ? { originalBlockId: e.originalBlockId } : {}),
+                  ...(e.splitGroupId ? { splitGroupId: e.splitGroupId } : {}),
+                  ...(e.stableBlockId ? { stableBlockId: e.stableBlockId } : {}),
                 }))
                 const audit = auditSchedule(dataset.tables, entries, customConstraints.value, softConfig.value)
                 const resultObj = {
@@ -534,52 +537,56 @@ export const useScheduleStore = defineStore('schedule', () => {
     persistActive()
   }
 
-  async function commitEntryMove({ section_id, meeting_no, day, start_period, room_id, nextEntries, movedKey = '' }) {
+  async function commitEntriesOperation({ operation = 'move', payload = {}, nextEntries, movedKey = '' }) {
+    if (!activeSchedule.value) return false
     if (activeSchedule.value?.backendScheduleId && auth.backendOnline) {
-      try {
-        const res = await apiRequest(`/schedules/${activeSchedule.value.backendScheduleId}/entries`, {
-          method: 'PATCH',
-          body: {
-            section_id,
-            meeting_no: Number(meeting_no),
-            day,
-            start_period: Number(start_period),
-            room_id,
-            dryRun: false,
-            expectedVersion: Number(activeSchedule.value.version || 1),
-          },
-          timeoutMs: 8000,
-        })
-        if (res?.schedule?.version) {
-          activeSchedule.value = {
-            ...activeSchedule.value,
-            version: Number(res.schedule.version),
-            backendValidation: res.validation || activeSchedule.value.backendValidation,
-          }
-        }
-      } catch (err) {
-        if (err?.status === 422 || err?.status === 409) {
-          throw err
+      const res = await apiRequest(`/schedules/${activeSchedule.value.backendScheduleId}/entries`, {
+        method: 'PATCH',
+        body: {
+          operation,
+          ...payload,
+          dryRun: false,
+          expectedVersion: Number(activeSchedule.value.version || 1),
+        },
+        timeoutMs: 8000,
+      })
+      if (res?.schedule?.version) {
+        activeSchedule.value = {
+          ...activeSchedule.value,
+          version: Number(res.schedule.version),
+          backendValidation: res.validation || activeSchedule.value.backendValidation,
         }
       }
     }
     applyScheduleEntriesMutation(nextEntries, movedKey)
+    return true
+  }
+
+  async function commitEntryMove({ section_id, meeting_no, day, start_period, room_id, nextEntries, movedKey = '' }) {
+    return commitEntriesOperation({
+      operation: 'move',
+      payload: {
+        section_id,
+        meeting_no: Number(meeting_no),
+        day,
+        start_period: Number(start_period),
+        room_id,
+      },
+      nextEntries,
+      movedKey,
+    })
   }
 
   async function undoScheduleEdit() {
     if (!activeSchedule.value || scheduleUndoStack.value.length === 0) return false
     if (activeSchedule.value?.backendScheduleId && auth.backendOnline) {
-      try {
-        const res = await apiRequest(`/schedules/${activeSchedule.value.backendScheduleId}/undo`, {
-          method: 'POST',
-          body: { expectedVersion: Number(activeSchedule.value.version || 1) },
-          timeoutMs: 8000,
-        })
-        if (res?.schedule?.version) {
-          activeSchedule.value.version = Number(res.schedule.version)
-        }
-      } catch {
-        /* still pop local undo stack cleanly */
+      const res = await apiRequest(`/schedules/${activeSchedule.value.backendScheduleId}/undo`, {
+        method: 'POST',
+        body: { expectedVersion: Number(activeSchedule.value.version || 1) },
+        timeoutMs: 8000,
+      })
+      if (res?.schedule?.version) {
+        activeSchedule.value.version = Number(res.schedule.version)
       }
     }
     const prev = scheduleUndoStack.value.pop()
@@ -661,6 +668,9 @@ export const useScheduleStore = defineStore('schedule', () => {
             start_period: Number(e.start_period) || 1,
             length: Number(e.length) || 1,
             room_id: e.room_id,
+            ...(e.originalBlockId ? { originalBlockId: e.originalBlockId } : {}),
+            ...(e.splitGroupId ? { splitGroupId: e.splitGroupId } : {}),
+            ...(e.stableBlockId ? { stableBlockId: e.stableBlockId } : {}),
           }))
           const audit = auditSchedule(dataset.tables, entries, customConstraints.value, softConfig.value)
           activeSchedule.value = {
@@ -869,6 +879,7 @@ export const useScheduleStore = defineStore('schedule', () => {
     runGeneration,
     runBenchmarkCompare,
     applyScheduleEntriesMutation,
+    commitEntriesOperation,
     commitEntryMove,
     undoScheduleEdit,
     refreshBackendSchedules,

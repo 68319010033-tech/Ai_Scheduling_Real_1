@@ -105,11 +105,11 @@ onBeforeUnmount(() => {
           <button
             ref="closeBtnRef"
             type="button"
-            class="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+            class="record-drawer-close-btn inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-red-600 bg-red-600 text-white shadow-xs transition-colors hover:border-red-700 hover:bg-red-700 focus-visible:outline-red-600"
             :aria-label="tr('ปิดหน้ารายละเอียด', 'Close details')"
             @click="emit('close')"
           >
-            <X class="size-4" aria-hidden="true" />
+            <X class="size-5 stroke-[2.5]" aria-hidden="true" />
           </button>
         </header>
 
@@ -195,17 +195,6 @@ onBeforeUnmount(() => {
             </div>
           </section>
         </div>
-
-        <!-- Footer (Close button ONLY — zero edit/save/delete actions) -->
-        <footer class="flex items-center justify-end border-t border-slate-200 px-5 py-3.5">
-          <button
-            type="button"
-            class="btn-ghost min-h-10 px-5 text-xs"
-            @click="emit('close')"
-          >
-            {{ tr('ปิด', 'Close') }}
-          </button>
-        </footer>
       </aside>
     </div>
   </Transition>
@@ -220,6 +209,20 @@ onBeforeUnmount(() => {
 .details-drawer-fade-enter-from,
 .details-drawer-fade-leave-to {
   opacity: 0;
+}
+
+.record-drawer-close-btn,
+:root[data-theme="dark"] .record-drawer-close-btn {
+  background-color: #dc2626 !important;
+  border-color: #dc2626 !important;
+  color: #ffffff !important;
+}
+
+.record-drawer-close-btn:hover,
+:root[data-theme="dark"] .record-drawer-close-btn:hover {
+  background-color: #b91c1c !important;
+  border-color: #b91c1c !important;
+  color: #ffffff !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
