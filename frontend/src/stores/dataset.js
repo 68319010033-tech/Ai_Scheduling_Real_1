@@ -1131,6 +1131,122 @@ export const useDatasetStore = defineStore('dataset', () => {
     return true
   }
 
+  /**
+   * Strictly READ-ONLY retrieval for inspecting the active workspace or any saved/historical dataset.
+   * NEVER mutates active tables, activeSavedId, datasetId, datasetVersion, validationState,
+   * workspaceLabel, sessionStorage, or localStorage.
+   */
+  async function fetchDatasetForReadOnlyView(sourceId, { signal } = {}) {
+    if (!sourceId || sourceId === '__active__') {
+      const clonedTables = createEmptyTables()
+      for (const schema of TABLE_SCHEMAS) {
+        const src = tables.value[schema.key]
+        if (src) {
+          clonedTables[schema.key] = {
+            loaded: Boolean(src.loaded),
+            sourceName: String(src.sourceName || ''),
+            sheet: String(src.sheet || schema.key),
+            columns: Array.isArray(src.columns) ? [...src.columns] : [...schema.columns],
+            rows: Array.isArray(src.rows) ? src.rows.map((r) => ({ ...r })) : [],
+            updatedAt: String(src.updatedAt || ''),
+          }
+        }
+      }
+      const latestTableUpdate = TABLE_KEYS.reduce((latest, k) => {
+        const t = clonedTables[k]?.updatedAt || ''
+        return t && t > latest ? t : latest
+      }, '')
+      return {
+        id: '__active__',
+        datasetId: backendDatasetId.value || datasetId.value || '__active__',
+        name: datasetName.value || workspaceLabel.value || 'ชุดข้อมูลปัจจุบัน',
+        semester: workspaceLabel.value || '',
+        updatedAt: lastSavedAt.value || latestTableUpdate || '',
+        version: backendDatasetVersion.value || datasetVersion.value || 1,
+        isActiveWorkspace: true,
+        tables: clonedTables,
+      }
+    }
+
+    const found = savedDatasets.value.find((s) => s.id === sourceId || s.backendId === sourceId)
+    if (!found) {
+      throw new Error('DATASET_NOT_FOUND')
+    }
+
+    if (found.backendId && auth.backendOnline) {
+      const res = await apiRequest(`/datasets/${found.backendId}`, {
+        method: 'GET',
+        timeoutMs: 10000,
+        signal,
+      })
+      const rec = res?.dataset
+      if (!rec?.tables) {
+        throw new Error('DATASET_EMPTY_RESPONSE')
+      }
+      const detachedTables = createEmptyTables()
+      for (const schema of TABLE_SCHEMAS) {
+        const rows = Array.isArray(rec.tables[schema.key]) ? rec.tables[schema.key] : []
+        detachedTables[schema.key] = {
+          loaded: rows.length > 0 || !rec.isDraft || schema.allowEmpty,
+          sourceName: `${rec.name || ''} (${schema.key})`,
+          sheet: schema.key,
+          columns: [...schema.columns],
+          rows: rows.map((r) => {
+            const obj = {}
+            for (const col of schema.columns) {
+              obj[col] = r?.[col] === undefined || r?.[col] === null ? '' : String(r[col])
+            }
+            return obj
+          }),
+          updatedAt: rec.updatedAt || '',
+        }
+      }
+      return {
+        id: found.id,
+        datasetId: rec.id,
+        name: rec.name || found.name,
+        semester: rec.semester || found.semester || '',
+        updatedAt: rec.updatedAt || found.updatedAtIso || '',
+        version: Number(rec.version || found.version || 1),
+        isActiveWorkspace: Boolean(
+          (backendDatasetId.value && backendDatasetId.value === rec.id) ||
+            (activeSavedId.value && activeSavedId.value === found.id),
+        ),
+        tables: detachedTables,
+      }
+    }
+
+    if (!found.tables || typeof found.tables !== 'object') {
+      throw new Error('DATASET_UNAVAILABLE_OFFLINE')
+    }
+
+    const detachedTables = createEmptyTables()
+    for (const schema of TABLE_SCHEMAS) {
+      const src = found.tables[schema.key]
+      if (src) {
+        detachedTables[schema.key] = {
+          loaded: Boolean(src.loaded),
+          sourceName: String(src.sourceName || ''),
+          sheet: String(src.sheet || schema.key),
+          columns: Array.isArray(src.columns) ? [...src.columns] : [...schema.columns],
+          rows: Array.isArray(src.rows) ? src.rows.map((r) => ({ ...r })) : [],
+          updatedAt: String(src.updatedAt || ''),
+        }
+      }
+    }
+
+    return {
+      id: found.id,
+      datasetId: found.datasetId || found.id,
+      name: found.name,
+      semester: found.semester || found.workspaceLabel || '',
+      updatedAt: found.updatedAtIso || '',
+      version: Number(found.version || found.datasetVersion || 1),
+      isActiveWorkspace: Boolean(activeSavedId.value && activeSavedId.value === found.id),
+      tables: detachedTables,
+    }
+  }
+
   async function fetchTablesForSource(sourceId) {
     if (sourceId === '__current__') {
       return JSON.parse(JSON.stringify(tables.value))
@@ -1638,6 +1754,7 @@ export const useDatasetStore = defineStore('dataset', () => {
     duplicateSavedDataset,
     createSemesterFromDataset,
     restoreVersionSnapshot,
+    fetchDatasetForReadOnlyView,
     fetchTablesForSource,
     buildInputBackupPayload,
     restoreInputBackupFile,
