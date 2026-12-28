@@ -207,22 +207,11 @@ async function handleDownloadGuidePdf() {
 
     <!-- 1B. Interactive Illustrated Step-by-Step Guide (Same annotated screenshots included in the 7-page PDF!) -->
     <section class="card space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p class="section-label">{{ tr('ภาพหน้าจอประกอบพร้อมจุดชี้ตำแหน่งปุ่ม', 'ILLUSTRATED STEP-BY-STEP GUIDE') }}</p>
-          <h2 class="mt-0.5 text-lg font-bold text-slate-900">
-            {{ tr('ดูภาพหน้าจอจริงและตำแหน่งปุ่มที่ต้องกดทีละขั้นตอน', 'Real Screen Previews & Exact Buttons to Click') }}
-          </h2>
-        </div>
-        <button
-          type="button"
-          class="btn-ghost min-h-10 px-3.5 py-1.5 text-xs"
-          :disabled="exportingPdf"
-          @click="handleDownloadGuidePdf"
-        >
-          <FileDown class="size-4" aria-hidden="true" />
-          <span>{{ tr('โหลดภาพประกอบครบทั้ง 6 ขั้น (PDF 7 หน้า)', 'Download all 6 illustrated steps (7-page PDF)') }}</span>
-        </button>
+      <div>
+        <p class="section-label">{{ tr('ภาพหน้าจอประกอบพร้อมจุดชี้ตำแหน่งปุ่ม', 'ILLUSTRATED STEP-BY-STEP GUIDE') }}</p>
+        <h2 class="mt-0.5 text-lg font-bold text-slate-900">
+          {{ tr('ดูภาพหน้าจอจริงและตำแหน่งปุ่มที่ต้องกดทีละขั้นตอน', 'Real Screen Previews & Exact Buttons to Click') }}
+        </h2>
       </div>
 
       <!-- Step selector pills -->
