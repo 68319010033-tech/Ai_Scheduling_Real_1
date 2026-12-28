@@ -19,7 +19,12 @@ import {
 } from 'lucide-vue-next'
 import WorkflowHeader from '../components/WorkflowHeader.vue'
 import { downloadCsvFile, downloadWorkbookXlsx } from '../lib/csv'
-import { getGuideFaqs, getQuickTips, getWalkthroughSteps } from '../lib/guideContent'
+import {
+  getGuideFaqs,
+  getIllustratedStepGuides,
+  getQuickTips,
+  getWalkthroughSteps,
+} from '../lib/guideContent'
 import { tr } from '../lib/preferences'
 import { HARD_RULES, OUTPUT_CSV_COLUMNS, SOFT_RULES, TABLE_SCHEMAS } from '../lib/schema'
 import { createSampleDataset, SAMPLE_README_ROWS } from '../mocks/sampleDataset'
@@ -34,6 +39,11 @@ const pdfProgress = ref({ current: 0, total: 0 })
 const pdfNotice = ref({ type: '', th: '', en: '' })
 
 const walkthroughSteps = computed(() => getWalkthroughSteps())
+const illustratedSteps = computed(() => getIllustratedStepGuides())
+const activeVisualStepIdx = ref(0)
+const activeVisualGuide = computed(
+  () => illustratedSteps.value[activeVisualStepIdx.value] || illustratedSteps.value[0],
+)
 const quickTips = computed(() => getQuickTips())
 const guideFaqs = computed(() => getGuideFaqs())
 
@@ -73,7 +83,7 @@ function downloadFullSampleXlsx() {
 async function handleDownloadGuidePdf() {
   if (exportingPdf.value) return
   exportingPdf.value = true
-  pdfProgress.value = { current: 1, total: 4 }
+  pdfProgress.value = { current: 1, total: 7 }
   pdfNotice.value = { type: '', th: '', en: '' }
   try {
     const { exportGuidePdfDirect } = await import('../lib/exportGuidePdf')
@@ -192,6 +202,108 @@ async function handleDownloadGuidePdf() {
             <li v-for="(hl, idx) in item.highlights" :key="idx">{{ hl }}</li>
           </ul>
         </RouterLink>
+      </div>
+    </section>
+
+    <!-- 1B. Interactive Illustrated Step-by-Step Guide (Same annotated screenshots included in the 7-page PDF!) -->
+    <section class="card space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p class="section-label">{{ tr('ภาพหน้าจอประกอบพร้อมจุดชี้ตำแหน่งปุ่ม', 'ILLUSTRATED STEP-BY-STEP GUIDE') }}</p>
+          <h2 class="mt-0.5 text-lg font-bold text-slate-900">
+            {{ tr('ดูภาพหน้าจอจริงและตำแหน่งปุ่มที่ต้องกดทีละขั้นตอน', 'Real Screen Previews & Exact Buttons to Click') }}
+          </h2>
+        </div>
+        <button
+          type="button"
+          class="btn-ghost min-h-10 px-3.5 py-1.5 text-xs"
+          :disabled="exportingPdf"
+          @click="handleDownloadGuidePdf"
+        >
+          <FileDown class="size-4" aria-hidden="true" />
+          <span>{{ tr('โหลดภาพประกอบครบทั้ง 6 ขั้น (PDF 7 หน้า)', 'Download all 6 illustrated steps (7-page PDF)') }}</span>
+        </button>
+      </div>
+
+      <!-- Step selector pills -->
+      <div class="flex flex-wrap gap-1.5" role="tablist" :aria-label="tr('เลือกขั้นตอนเพื่อดูภาพประกอบ', 'Select step preview')">
+        <button
+          v-for="(g, idx) in illustratedSteps"
+          :key="g.step"
+          type="button"
+          role="tab"
+          :aria-selected="activeVisualStepIdx === idx"
+          class="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors"
+          :class="
+            activeVisualStepIdx === idx
+              ? 'bg-primary-700 text-white'
+              : 'border border-slate-200 bg-slate-50 text-slate-700 hover:border-primary-600 hover:bg-emerald-50'
+          "
+          @click="activeVisualStepIdx = idx"
+        >
+          <span
+            class="inline-flex size-5 items-center justify-center rounded-md text-[11px] font-bold"
+            :class="activeVisualStepIdx === idx ? 'bg-white text-primary-900' : 'bg-primary-700 text-white'"
+          >
+            {{ g.step }}
+          </span>
+          <span>{{ walkthroughSteps[idx]?.title }}</span>
+        </button>
+      </div>
+
+      <!-- Active annotated screenshot + callout breakdown -->
+      <div v-if="activeVisualGuide" class="grid gap-5 lg:grid-cols-[1.25fr_1fr] lg:items-start">
+        <div class="space-y-3">
+          <div class="relative overflow-hidden rounded-xl border border-slate-300 bg-slate-50 shadow-sm">
+            <img
+              :src="activeVisualGuide.imagePath"
+              :alt="activeVisualGuide.title"
+              class="block aspect-video w-full object-cover"
+              loading="lazy"
+            />
+            <span
+              v-for="pin in activeVisualGuide.callouts"
+              :key="pin.num"
+              class="pointer-events-none absolute flex size-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-red-600 text-xs font-extrabold text-white shadow-md"
+              :style="{ left: `${pin.xPct}%`, top: `${pin.yPct}%` }"
+              aria-hidden="true"
+            >
+              {{ pin.num }}
+            </span>
+          </div>
+
+          <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs">
+            <p class="font-bold text-primary-900">{{ tr('ผลลัพธ์ที่จะแสดงบนหน้าจอ:', 'What happens next:') }}</p>
+            <p class="mt-0.5 leading-relaxed text-slate-700">{{ activeVisualGuide.outcome }}</p>
+          </div>
+        </div>
+
+        <div class="space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-bold text-slate-900">{{ activeVisualGuide.title }}</h3>
+            <RouterLink :to="activeVisualGuide.route" class="btn-ghost min-h-9 px-3 py-1 text-xs">
+              <span>{{ tr('เปิดหน้านี้', 'Open page') }}</span>
+              <ArrowRight class="size-3.5" aria-hidden="true" />
+            </RouterLink>
+          </div>
+          <p class="text-xs text-slate-600">{{ activeVisualGuide.goal }}</p>
+
+          <ol class="space-y-2.5">
+            <li
+              v-for="pin in activeVisualGuide.callouts"
+              :key="pin.num"
+              class="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs"
+            >
+              <span class="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-red-600 text-xs font-extrabold text-white">
+                {{ pin.num }}
+              </span>
+              <div class="min-w-0 flex-1">
+                <p class="font-bold text-slate-900">{{ pin.label }}</p>
+                <p class="mt-0.5 leading-relaxed text-slate-600">{{ pin.detail }}</p>
+              </div>
+            </li>
+          </ol>
+        </div>
       </div>
     </section>
 
@@ -421,7 +533,7 @@ async function handleDownloadGuidePdf() {
             {{ tr('ต้องการเก็บคู่มือไว้อ่านแบบออฟไลน์หรือแจกครูในแผนก?', 'Need an offline copy to share with staff?') }}
           </p>
           <p class="mt-1 text-slate-700">
-            {{ tr('ดาวน์โหลดเอกสารคู่มือฉบับ PDF (4 หน้า A4 แนวตั้ง พร้อมตารางโครงสร้างข้อมูล กฎ H1–H12 และ FAQ ครบถ้วน)', 'Download the complete 4-page A4 PDF manual with schemas, H1–H12 rules, and FAQ.') }}
+            {{ tr('ดาวน์โหลดเอกสารคู่มือฉบับภาพประกอบ PDF (7 หน้า A4 แนวตั้ง พร้อมภาพหน้าจอจริง จุดชี้ปุ่มทุกขั้นตอน ตารางโครงสร้างข้อมูล กฎ H1–H12 และ FAQ ครบถ้วน)', 'Download the complete 7-page A4 illustrated PDF manual with annotated screenshots for all 6 steps, schemas, H1–H12 rules, and FAQ.') }}
           </p>
           <button
             type="button"

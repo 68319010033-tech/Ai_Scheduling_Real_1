@@ -12,7 +12,6 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Circle,
   Clock,
   Cloud,
   Copy,
@@ -288,6 +287,9 @@ const primaryNextAction = computed(() => {
   if (!dataset.hasAnyData) {
     return { label: tr('นำเข้าข้อมูล', 'Import data'), to: '/upload' }
   }
+  const currentStep = computed(
+    () => workflowRows.value.find((r) => r.to === primaryNextAction.value.to) || workflowRows.value[0],
+  )
   if (!dataset.allTablesLoaded) {
     return { label: tr('เพิ่มข้อมูลที่เหลือ', 'Import missing tables'), to: '/upload' }
   }
@@ -346,8 +348,8 @@ const filteredAndSortedRows = computed(() => {
   const q = tableSearch.value.trim().toLowerCase()
   let list = q
     ? allTableRows.value.filter(({ row }) =>
-        activeColumns.value.some((col) => String(row?.[col] ?? '').toLowerCase().includes(q)),
-      )
+      activeColumns.value.some((col) => String(row?.[col] ?? '').toLowerCase().includes(q)),
+    )
     : [...allTableRows.value]
 
   if (sortColumn.value) {
@@ -507,6 +509,7 @@ async function jumpToGlobalMatch(match) {
   tableSearch.value = ''
   sortColumn.value = ''
   activeTab.value = 'data'
+  await nextTick()
 
   const rows = dataset.tables[match.tableKey]?.rows || []
   const idx = rows.findIndex((r) => toRaw(r) === match.rowRef)
@@ -888,7 +891,7 @@ onBeforeUnmount(() => {
          PERSISTENT HEADER: Dataset Context + Live Sync Status + 4-Tab Bar
          (Always visible — Data Library remains accessible even with 0 active data!)
          ===================================================================== -->
-    <header class="card space-y-4 p-5">
+    <header class="space-y-3">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div class="min-w-0 space-y-1">
           <h1 class="text-xl font-bold tracking-tight text-primary-900 sm:text-2xl">
@@ -896,12 +899,10 @@ onBeforeUnmount(() => {
           </h1>
           <div class="flex flex-wrap items-center gap-2">
             <!-- Active Dataset / Semester Switcher -->
-            <select
-              :value="headerSelectedDatasetId"
+            <select :value="headerSelectedDatasetId"
               :aria-label="tr('เลือกชุดข้อมูลหรือภาคเรียน', 'Select active dataset or semester')"
               class="max-w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold leading-snug text-slate-900 sm:max-w-xs"
-              @change="handleHeaderDatasetChange"
-            >
+              @change="handleHeaderDatasetChange">
               <option v-if="dataset.hasAnyData && !dataset.activeSavedId" value="__workspace__">
                 {{ dataset.datasetName || dataset.workspaceLabel }} ({{ tr('ยังไม่บันทึก', 'Unsaved') }})
               </option>
@@ -914,7 +915,8 @@ onBeforeUnmount(() => {
               <option value="__new_semester__">+ {{ tr('สร้างภาคเรียนใหม่...', 'Create new semester...') }}</option>
             </select>
 
-            <span v-if="dataset.hasAnyData" class="rounded-lg bg-slate-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-600 tabular-nums">
+            <span v-if="dataset.hasAnyData"
+              class="rounded-lg bg-slate-100 px-2 py-1 font-mono text-[11px] font-semibold text-slate-600 tabular-nums">
               v{{ activeDatasetVersion }}
             </span>
           </div>
@@ -922,30 +924,24 @@ onBeforeUnmount(() => {
 
         <!-- Honest Live Sync Status Indicator -->
         <div v-if="syncStatusInfo.text" class="flex flex-wrap items-center gap-2" role="status" aria-live="polite">
-          <span
-            class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold"
-            :class="
+          <span class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold" :class="
               syncStatusInfo.tone === 'emerald'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                : syncStatusInfo.tone === 'amber'
-                  ? 'border-amber-300 bg-amber-50 text-amber-900'
-                  : syncStatusInfo.tone === 'red'
-                    ? 'border-red-300 bg-red-50 text-red-800'
-                    : syncStatusInfo.tone === 'sky'
-                      ? 'border-sky-200 bg-sky-50 text-sky-800'
-                      : 'border-slate-200 bg-slate-50 text-slate-700'
-            "
-          >
-            <component :is="syncStatusInfo.icon" class="size-3.5 shrink-0" :class="{ 'animate-spin': syncStatusInfo.spin }" aria-hidden="true" />
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : syncStatusInfo.tone === 'amber'
+                ? 'border-amber-300 bg-amber-50 text-amber-900'
+                : syncStatusInfo.tone === 'red'
+                  ? 'border-red-300 bg-red-50 text-red-800'
+                  : syncStatusInfo.tone === 'sky'
+                    ? 'border-sky-200 bg-sky-50 text-sky-800'
+                    : 'border-slate-200 bg-slate-50 text-slate-700'
+            ">
+            <component :is="syncStatusInfo.icon" class="size-3.5 shrink-0"
+              :class="{ 'animate-spin': syncStatusInfo.spin }" aria-hidden="true" />
             <span>{{ syncStatusInfo.text }}</span>
           </span>
 
-          <button
-            v-if="syncStatusInfo.canRetry"
-            type="button"
-            class="btn-ghost min-h-9 px-3 py-1 text-xs"
-            @click="handleRetrySync"
-          >
+          <button v-if="syncStatusInfo.canRetry" type="button" class="btn-ghost min-h-9 px-3 py-1 text-xs"
+            @click="handleRetrySync">
             <RefreshCw class="size-3.5" aria-hidden="true" />
             <span>{{ tr('ลองอีกครั้ง', 'Retry') }}</span>
           </button>
@@ -953,33 +949,24 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- Accessible 4-Tab Navigation Bar -->
-      <nav class="flex flex-wrap gap-1.5 border-t border-slate-200 pt-3" role="tablist" :aria-label="tr('หมวดหมู่การจัดการข้อมูล', 'Summary sections')">
-        <button
-          v-for="tab in [
-            { id: 'overview', icon: LayoutGrid, label: tr('ภาพรวม', 'Overview') },
-            { id: 'data', icon: Table2, label: tr('ข้อมูลทั้งหมด', 'All Data') },
-            { id: 'history', icon: History, label: tr('ประวัติการแก้ไข', 'History'), count: dataset.activityHistory.length },
-            { id: 'library', icon: FolderArchive, label: tr('คลังข้อมูล', 'Data Library'), count: dataset.savedDatasets.length },
-          ]"
-          :key="tab.id"
-          type="button"
-          role="tab"
-          :aria-selected="activeTab === tab.id"
-          class="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors"
+      <nav class="flex flex-wrap gap-4 border-b border-slate-200" role="tablist"
+        :aria-label="tr('หมวดหมู่การจัดการข้อมูล', 'Summary sections')">
+        <button v-for="tab in [
+          { id: 'overview', icon: LayoutGrid, label: tr('ภาพรวม', 'Overview') },
+          { id: 'data', icon: Table2, label: tr('ข้อมูลทั้งหมด', 'All Data') },
+          { id: 'history', icon: History, label: tr('ประวัติการแก้ไข', 'History'), count: dataset.activityHistory.length },
+          { id: 'library', icon: FolderArchive, label: tr('คลังข้อมูล', 'Data Library'), count: dataset.savedDatasets.length },
+        ]" :key="tab.id" type="button" role="tab" :aria-selected="activeTab === tab.id"
+          class="inline-flex min-h-11 cursor-pointer items-center gap-1.5 border-b-[3px] px-1 text-sm font-semibold"
           :class="
             activeTab === tab.id
-              ? 'bg-primary-700 text-white'
-              : 'border border-slate-200 bg-slate-50 text-slate-700 hover:border-primary-600 hover:bg-emerald-50 hover:text-primary-800'
-          "
-          @click="switchMainTab(tab.id)"
-        >
+              ? 'border-primary-700 text-primary-900'
+              : 'border-transparent text-slate-600 hover:text-primary-800'
+            " @click="switchMainTab(tab.id)">
           <component :is="tab.icon" class="size-4" aria-hidden="true" />
           <span>{{ tab.label }}</span>
-          <span
-            v-if="tab.count > 0"
-            class="rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums"
-            :class="activeTab === tab.id ? 'bg-white text-primary-900' : 'bg-white text-slate-600'"
-          >
+          <span v-if="tab.count > 0" class="rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums"
+            :class="activeTab === tab.id ? 'bg-white text-primary-900' : 'bg-white text-slate-600'">
             {{ tab.count }}
           </span>
         </button>
@@ -987,15 +974,12 @@ onBeforeUnmount(() => {
     </header>
 
     <!-- Contextual Action Notice -->
-    <div
-      v-if="pageNotice.th"
-      :role="pageNotice.type === 'error' ? 'alert' : 'status'"
-      aria-live="polite"
+    <div v-if="pageNotice.th" :role="pageNotice.type === 'error' ? 'alert' : 'status'" aria-live="polite"
       class="flex items-center justify-between gap-2 rounded-xl border px-4 py-3 text-xs font-medium"
-      :class="pageNotice.type === 'error' ? 'border-red-300 bg-red-50 text-red-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'"
-    >
+      :class="pageNotice.type === 'error' ? 'border-red-300 bg-red-50 text-red-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'">
       <span>{{ tr(pageNotice.th, pageNotice.en) }}</span>
-      <button type="button" class="cursor-pointer rounded p-1 text-slate-500 hover:bg-white" :aria-label="tr('ปิดข้อความ', 'Dismiss')" @click="pageNotice = { type: '', th: '', en: '' }">
+      <button type="button" class="cursor-pointer rounded p-1 text-slate-500 hover:bg-white"
+        :aria-label="tr('ปิดข้อความ', 'Dismiss')" @click="pageNotice = { type: '', th: '', en: '' }">
         <X class="size-3.5" aria-hidden="true" />
       </button>
     </div>
@@ -1017,17 +1001,14 @@ onBeforeUnmount(() => {
           <p class="text-sm font-bold text-primary-900">{{ latestSavedDataset.name }}</p>
           <p class="mt-0.5 text-xs text-slate-600">
             {{ formatSavedMeta(latestSavedDataset) }}
-            <span v-if="latestSavedDataset.savedAt"> · {{ tr('แก้ไขล่าสุด', 'Updated') }} {{ latestSavedDataset.savedAt }}</span>
+            <span v-if="latestSavedDataset.savedAt"> · {{ tr('แก้ไขล่าสุด', 'Updated') }}
+              {{ latestSavedDataset.savedAt }}</span>
           </p>
         </div>
 
         <div class="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            class="btn min-h-11 px-5"
-            :disabled="Boolean(loadingDatasetId)"
-            @click="handleResumeLatest"
-          >
+          <button type="button" class="btn min-h-11 px-5" :disabled="Boolean(loadingDatasetId)"
+            @click="handleResumeLatest">
             <span>{{ loadingDatasetId ? tr('กำลังโหลด...', 'Loading...') : tr('ใช้ข้อมูลเดิมต่อ', 'Resume dataset') }}</span>
             <ArrowRight class="size-4" aria-hidden="true" />
           </button>
@@ -1040,7 +1021,8 @@ onBeforeUnmount(() => {
 
       <!-- First-Time User With No Datasets -->
       <section v-else class="empty-state">
-        <div class="mx-auto mb-3 inline-flex size-12 items-center justify-center rounded-2xl bg-primary-50 text-primary-700">
+        <div
+          class="mx-auto mb-3 inline-flex size-12 items-center justify-center rounded-2xl bg-primary-50 text-primary-700">
           <Database class="size-6" aria-hidden="true" />
         </div>
         <h2 class="text-lg font-bold text-slate-900">{{ tr('ยังไม่มีข้อมูล', 'No datasets yet') }}</h2>
@@ -1052,7 +1034,8 @@ onBeforeUnmount(() => {
             <Upload class="size-4" aria-hidden="true" />
             <span>{{ tr('นำเข้าข้อมูล', 'Import data') }}</span>
           </RouterLink>
-          <button type="button" class="btn-ghost min-h-11 px-4" :disabled="loadingSample" @click="handleLoadSampleQuick">
+          <button type="button" class="btn-ghost min-h-11 px-4" :disabled="loadingSample"
+            @click="handleLoadSampleQuick">
             <span>{{ loadingSample ? tr('กำลังโหลด...', 'Loading...') : tr('ทดลองข้อมูลตัวอย่าง', 'Try sample data') }}</span>
           </button>
         </div>
@@ -1064,132 +1047,86 @@ onBeforeUnmount(() => {
          ===================================================================== -->
     <template v-else-if="activeTab === 'overview'">
       <!-- Real Schedule Impact Warning (Section 11 — Only shown when real constraints changed after solve!) -->
-      <section
-        v-if="dataset.scheduleImpact?.affectsSchedule && schedule.hasValidResult"
-        role="alert"
-        class="space-y-3 rounded-2xl border border-amber-300 bg-amber-50 p-4"
-      >
-        <div class="flex items-start gap-2.5">
-          <AlertTriangle class="mt-0.5 size-5 shrink-0 text-amber-700" aria-hidden="true" />
-          <div class="space-y-1 text-xs">
-            <h2 class="text-sm font-bold text-amber-900">
-              {{ tr('ข้อมูลมีการเปลี่ยนแปลงหลังจัดตาราง', 'Data changed after schedule generation') }}
-            </h2>
-            <p class="text-amber-900">{{ tr(dataset.scheduleImpact.summaryTh, dataset.scheduleImpact.summaryEn) }}</p>
-            <p v-if="dataset.scheduleImpact.affectedSections?.length > 0" class="font-semibold text-amber-900">
-              {{
-                tr(
-                  `มี ${dataset.scheduleImpact.affectedSections.length} ตอนเรียนที่อาจได้รับผลกระทบ: ${dataset.scheduleImpact.affectedSections.slice(0, 6).join(', ')}`,
-                  `${dataset.scheduleImpact.affectedSections.length} scheduled section(s) may be affected: ${dataset.scheduleImpact.affectedSections.slice(0, 6).join(', ')}`,
-                )
-              }}
-            </p>
+      <section class="card space-y-5 p-6">
+        <ol class="flex flex-col gap-3 sm:flex-row">
+          <li v-for="(row, i) in workflowRows" :key="row.id" class="flex-1">
+            <RouterLink :to="row.to" class="flex gap-3 sm:flex-col"
+              :aria-current="row.id === currentStep.id ? 'step' : undefined">
+              <span class="flex items-center gap-2">
+                <span
+                  class="inline-flex size-9 shrink-0 items-center justify-center rounded-full border-2 text-sm font-bold"
+                  :class="
+              row.state === 'done' ? 'border-primary-700 bg-primary-700 text-white'
+                      : row.state === 'error' ? 'border-red-600 bg-red-50 text-red-700'
+                        : row.state === 'warn' ? 'border-amber-600 bg-amber-50 text-amber-800'
+                          : row.id === currentStep.id ? 'border-primary-700 bg-emerald-50 text-primary-900'
+                            : 'border-slate-300 bg-white text-slate-500'
+                    ">
+                  <CheckCircle2 v-if="row.state === 'done'" class="size-5" aria-hidden="true" />
+                  <AlertTriangle v-else-if="row.state === 'warn' || row.state === 'error'" class="size-4"
+                    aria-hidden="true" />
+                  <template v-else>{{ i + 1 }}</template>
+                </span>
+                <span v-if="i < workflowRows.length - 1" class="hidden h-0.5 flex-1 sm:block"
+                  :class="row.state === 'done' ? 'bg-primary-700' : 'bg-slate-200'" aria-hidden="true" />
+              </span>
+              <span class="min-w-0">
+                <span class="block text-sm font-bold text-slate-900">{{ row.title }}</span>
+                <span class="block text-xs text-slate-500">{{ row.summary }}</span>
+              </span>
+            </RouterLink>
+          </li>
+        </ol>
+
+        <div class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
+          <div>
+            <h2 class="text-lg font-bold text-primary-900">{{ currentStep.title }}</h2>
+            <p class="text-sm text-slate-600">{{ currentStep.summary }}</p>
           </div>
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <button type="button" class="btn-ghost min-h-9 border-amber-300 bg-white px-3 text-xs text-amber-900" @click="jumpToTable('sections')">
-            {{ tr('ดูรายการตอนเรียน', 'Inspect sections') }}
-          </button>
-          <RouterLink to="/validate" class="btn min-h-9 px-3.5 text-xs">
-            {{ tr('ตรวจสอบข้อมูลอีกครั้ง', 'Revalidate data') }}
+          <RouterLink :to="primaryNextAction.to" class="btn min-h-12 px-6 text-sm">
+            {{ primaryNextAction.label }}
           </RouterLink>
         </div>
       </section>
 
-      <!-- Incomplete Dataset Callout -->
-      <section
-        v-if="!dataset.allTablesLoaded"
-        class="flex flex-col gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 sm:flex-row sm:items-center sm:justify-between"
-      >
-        <div class="space-y-1 text-xs">
-          <p class="text-sm font-bold text-amber-900">
-            {{ tr(`นำเข้าแล้ว ${dataset.loadedCount} จาก 9 ตาราง`, `Imported ${dataset.loadedCount} of 9 tables`) }}
-          </p>
-          <p class="text-amber-900">
-            {{ tr('ข้อมูลที่ยังขาด:', 'Missing tables:') }}
-            {{ dataset.missingTables.map((m) => getTableFriendlyLabel(m.key)).join(', ') }}
-          </p>
-        </div>
-        <RouterLink to="/upload" class="btn min-h-10 shrink-0 px-4 text-xs">
-          {{ tr('เพิ่มข้อมูลที่เหลือ', 'Import missing tables') }}
-        </RouterLink>
+      <section :aria-label="tr('จำนวนข้อมูล', 'Data counts')"
+        class="flex flex-wrap gap-px overflow-hidden rounded-2xl border border-slate-200 bg-slate-200">
+        <button v-for="m in overviewMetrics" :key="m.label" type="button"
+          class="flex-1 basis-32 cursor-pointer bg-white px-4 py-3 text-left hover:bg-emerald-50"
+          @click="jumpToTable(m.key)">
+          <span class="block text-xs text-slate-500">{{ m.label }}</span>
+          <span class="block text-2xl font-bold tabular-nums text-primary-900">{{ m.value }}</span>
+        </button>
       </section>
 
-      <!-- 5.1 Compact Interactive Data Overview Strip -->
-      <section class="card space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h2 class="text-sm font-bold text-slate-900">{{ tr('ภาพรวมข้อมูล', 'Data Overview') }}</h2>
-          <span class="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold tabular-nums text-primary-800">
-            {{ tr(`ครบ ${dataset.loadedCount}/9 ตาราง`, `${dataset.loadedCount}/9 tables`) }}
-          </span>
-        </div>
+      <div class="grid gap-5 lg:grid-cols-5">
+        <section class="card space-y-3 lg:col-span-3">
+          <h2 class="text-base font-bold text-slate-900">{{ tr('สิ่งที่ต้องดู', 'Needs attention') }}</h2>
 
-        <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
-          <button
-            v-for="m in overviewMetrics"
-            :key="m.label"
-            type="button"
-            class="cursor-pointer rounded-xl border border-slate-200 bg-slate-50 p-3 text-left transition-colors hover:border-primary-600 hover:bg-emerald-50"
-            @click="jumpToTable(m.key)"
-          >
-            <p class="text-[11px] font-medium text-slate-500">{{ m.label }}</p>
-            <p class="mt-1 text-xl font-bold tabular-nums text-primary-900">{{ m.value }}</p>
-          </button>
-        </div>
-      </section>
+          <!-- วาง section "scheduleImpact" และ "allTablesLoaded" เดิมตรงนี้ -->
 
-      <!-- 5.2 & 5.3 Workflow Summary + Single Contextual Primary Action -->
-      <div class="grid gap-5 lg:grid-cols-12">
-        <section class="card space-y-3 lg:col-span-7">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="text-sm font-bold text-slate-900">{{ tr('สถานะการดำเนินงาน', 'Workflow Summary') }}</h2>
-            <RouterLink :to="primaryNextAction.to" class="btn min-h-10 px-4 text-xs">
-              <span>{{ primaryNextAction.label }}</span>
-              <ArrowRight class="size-3.5" aria-hidden="true" />
-            </RouterLink>
-          </div>
-
-          <ul class="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
-            <li
-              v-for="row in workflowRows"
-              :key="row.id"
-              class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
-            >
-              <div class="flex min-w-0 flex-1 items-center gap-2.5">
-                <CheckCircle2 v-if="row.state === 'done'" class="size-4 shrink-0 text-primary-700" aria-hidden="true" />
-                <AlertTriangle v-else-if="row.state === 'warn' || row.state === 'error'" class="size-4 shrink-0" :class="row.state === 'error' ? 'text-red-600' : 'text-amber-600'" aria-hidden="true" />
-                <Circle v-else class="size-4 shrink-0 text-slate-400" aria-hidden="true" />
-                <span class="font-semibold text-slate-900">{{ row.title }}</span>
-                <span class="truncate text-slate-500">{{ row.summary }}</span>
-              </div>
-              <RouterLink :to="row.to" class="btn-ghost min-h-9 shrink-0 px-3 py-1 text-xs">
-                {{ row.actionLabel }}
-              </RouterLink>
-            </li>
-          </ul>
+          <p v-if="dataset.allTablesLoaded && !(dataset.scheduleImpact?.affectsSchedule && schedule.hasValidResult)"
+            class="text-sm text-slate-600">
+            {{ tr('ไม่มีคำเตือนเรื่องข้อมูลขาดหรือเปลี่ยนแปลง', 'No missing-data or change warnings.') }}
+          </p>
         </section>
 
-        <!-- 5.4 Recent Activity -->
-        <section class="card space-y-3 lg:col-span-5">
+        <section class="card space-y-3 lg:col-span-2">
           <div class="flex items-center justify-between gap-2">
-            <h2 class="text-sm font-bold text-slate-900">{{ tr('กิจกรรมล่าสุด', 'Recent Activity') }}</h2>
-            <button
-              v-if="dataset.activityHistory.length > 0"
-              type="button"
+            <h2 class="text-base font-bold text-slate-900">{{ tr('กิจกรรมล่าสุด', 'Recent activity') }}</h2>
+            <button v-if="recentActivities.length" type="button"
               class="cursor-pointer text-xs font-semibold text-primary-700 hover:underline"
-              @click="switchMainTab('history')"
-            >
+              @click="switchMainTab('history')">
               {{ tr('ดูทั้งหมด', 'View all') }}
             </button>
           </div>
-
-          <ul v-if="recentActivities.length > 0" class="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white text-xs">
-            <li v-for="act in recentActivities" :key="act.id" class="flex items-start gap-2.5 px-3.5 py-2.5">
-              <span class="shrink-0 font-mono text-[11px] tabular-nums text-slate-400">{{ formatTimeShort(act.timestamp) }}</span>
-              <span class="min-w-0 flex-1 text-slate-700">{{ tr(act.summaryTh, act.summaryEn) }}</span>
+          <ul v-if="recentActivities.length" class="divide-y divide-slate-100 text-sm">
+            <li v-for="act in recentActivities" :key="act.id" class="flex gap-3 py-2.5">
+              <span class="shrink-0 tabular-nums text-slate-500">{{ formatTimeShort(act.timestamp) }}</span>
+              <span class="min-w-0 text-slate-700">{{ tr(act.summaryTh, act.summaryEn) }}</span>
             </li>
           </ul>
-          <p v-else class="rounded-xl border border-dashed border-slate-200 px-4 py-6 text-center text-xs text-slate-500">
+          <p v-else class="text-sm text-slate-500">
             {{ tr('ยังไม่มีประวัติการแก้ไขในชุดข้อมูลนี้', 'No activity recorded yet.') }}
           </p>
         </section>
@@ -1203,33 +1140,30 @@ onBeforeUnmount(() => {
       <!-- 6.3 Global Cross-Table Search -->
       <section class="card relative space-y-2 p-4">
         <div class="relative">
-          <Search class="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
-          <input
-            v-model="globalQuery"
-            type="text"
+          <Search class="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-slate-400"
+            aria-hidden="true" />
+          <input v-model="globalQuery" type="text"
             :aria-label="tr('ค้นหาข้อมูลข้ามทั้ง 9 ตาราง', 'Search across all 9 tables')"
             :placeholder="tr('ค้นหานักศึกษา ครู ห้องเรียน หรือรหัสวิชา...', 'Search students, teachers, rooms, or subject codes...')"
             class="min-h-11 w-full rounded-xl border border-slate-300 bg-white pl-10 pr-10 text-sm text-slate-900"
-            @focus="globalSearchOpen = Boolean(debouncedGlobalQuery.trim())"
-          />
-          <button
-            v-if="globalQuery"
-            type="button"
+            @focus="globalSearchOpen = Boolean(debouncedGlobalQuery.trim())" />
+          <button v-if="globalQuery" type="button"
             class="absolute right-2 top-1/2 inline-flex size-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             :aria-label="tr('ล้างคำค้นหา', 'Clear search')"
-            @click="globalQuery = ''; debouncedGlobalQuery = ''; globalSearchOpen = false"
-          >
+            @click="globalQuery = ''; debouncedGlobalQuery = ''; globalSearchOpen = false">
             <X class="size-4" aria-hidden="true" />
           </button>
         </div>
 
         <!-- Grouped Global Search Results -->
-        <div v-if="globalSearchOpen && debouncedGlobalQuery.trim()" class="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+        <div v-if="globalSearchOpen && debouncedGlobalQuery.trim()"
+          class="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
           <div class="flex items-center justify-between gap-2">
             <p class="font-bold text-slate-800">
               {{ tr(`ผลการค้นหา "${debouncedGlobalQuery.trim()}" (${globalSearchResults.totalMatches} รายการ)`, `Results for "${debouncedGlobalQuery.trim()}" (${globalSearchResults.totalMatches})`) }}
             </p>
-            <button type="button" class="cursor-pointer text-xs text-slate-500 hover:underline" @click="globalSearchOpen = false">
+            <button type="button" class="cursor-pointer text-xs text-slate-500 hover:underline"
+              @click="globalSearchOpen = false">
               {{ tr('ปิด', 'Close') }}
             </button>
           </div>
@@ -1239,17 +1173,16 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-else class="grid gap-2.5 sm:grid-cols-2">
-            <div v-for="grp in globalSearchResults.groups" :key="grp.tableKey" class="rounded-xl border border-slate-200 bg-white p-2.5">
+            <div v-for="grp in globalSearchResults.groups" :key="grp.tableKey"
+              class="rounded-xl border border-slate-200 bg-white p-2.5">
               <p class="mb-1.5 font-bold text-primary-900">
                 {{ getTableFriendlyLabel(grp.tableKey) }} ({{ grp.total }})
               </p>
               <ul class="divide-y divide-slate-100">
                 <li v-for="(m, idx) in grp.items" :key="idx">
-                  <button
-                    type="button"
+                  <button type="button"
                     class="flex w-full cursor-pointer items-center justify-between gap-2 py-1.5 text-left hover:text-primary-700"
-                    @click="jumpToGlobalMatch(m)"
-                  >
+                    @click="jumpToGlobalMatch(m)">
                     <span class="truncate font-semibold text-slate-800">{{ m.primary }}</span>
                     <span class="shrink-0 truncate text-[11px] text-slate-500">{{ m.secondary }}</span>
                   </button>
@@ -1267,11 +1200,8 @@ onBeforeUnmount(() => {
           <label for="mobile-table-select" class="mb-1 block text-xs font-semibold text-slate-600">
             {{ tr('เลือกตารางข้อมูล', 'Select data table') }}
           </label>
-          <select
-            id="mobile-table-select"
-            v-model="activeTableKey"
-            class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold leading-snug text-slate-900"
-          >
+          <select id="mobile-table-select" v-model="activeTableKey"
+            class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold leading-snug text-slate-900">
             <optgroup v-for="grp in TABLE_GROUPS" :key="grp.id" :label="tr(grp.titleTh, grp.titleEn)">
               <option v-for="k in grp.keys" :key="k" :value="k">
                 {{ getTableFriendlyLabel(k) }} ({{ (dataset.tables[k]?.rows?.length || 0).toLocaleString() }})
@@ -1288,17 +1218,13 @@ onBeforeUnmount(() => {
             </p>
             <ul class="space-y-0.5">
               <li v-for="k in grp.keys" :key="k">
-                <button
-                  type="button"
+                <button type="button"
                   class="flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition-colors"
                   :class="activeTableKey === k ? 'bg-primary-700 font-semibold text-white' : 'text-slate-700 hover:bg-emerald-50 hover:text-primary-800'"
-                  @click="activeTableKey = k"
-                >
+                  @click="activeTableKey = k">
                   <span class="truncate">{{ getTableFriendlyLabel(k) }}</span>
-                  <span
-                    class="shrink-0 font-mono text-[11px] tabular-nums"
-                    :class="activeTableKey === k ? 'text-emerald-100' : 'text-slate-500'"
-                  >
+                  <span class="shrink-0 font-mono text-[11px] tabular-nums"
+                    :class="activeTableKey === k ? 'text-emerald-100' : 'text-slate-500'">
                     {{ (dataset.tables[k]?.rows?.length || 0).toLocaleString() }}
                   </span>
                 </button>
@@ -1321,12 +1247,8 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="flex flex-wrap items-center gap-2">
-              <button
-                v-if="dataset.undoStack.length > 0"
-                type="button"
-                class="btn-ghost min-h-10 px-3 py-1.5 text-xs"
-                @click="handleUndo"
-              >
+              <button v-if="dataset.undoStack.length > 0" type="button" class="btn-ghost min-h-10 px-3 py-1.5 text-xs"
+                @click="handleUndo">
                 <Undo2 class="size-3.5" aria-hidden="true" />
                 <span>{{ tr(`ย้อนกลับ (${dataset.undoStack.length})`, `Undo (${dataset.undoStack.length})`) }}</span>
               </button>
@@ -1344,20 +1266,14 @@ onBeforeUnmount(() => {
           <!-- Table Local Search -->
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="relative min-w-[200px] flex-1 max-w-sm">
-              <Search class="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
-              <input
-                v-model="tableSearch"
-                type="text"
+              <Search class="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400"
+                aria-hidden="true" />
+              <input v-model="tableSearch" type="text"
                 :placeholder="tr(`กรองข้อมูลใน${getTableFriendlyLabel(activeTableKey)}...`, `Filter ${getTableFriendlyLabel(activeTableKey)}...`)"
-                class="min-h-10 w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 text-xs text-slate-900"
-              />
+                class="min-h-10 w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 text-xs text-slate-900" />
             </div>
-            <button
-              v-if="tableSearch || sortColumn"
-              type="button"
-              class="btn-ghost min-h-9 px-3 py-1 text-xs"
-              @click="tableSearch = ''; sortColumn = ''"
-            >
+            <button v-if="tableSearch || sortColumn" type="button" class="btn-ghost min-h-9 px-3 py-1 text-xs"
+              @click="tableSearch = ''; sortColumn = ''">
               {{ tr('ล้างตัวกรอง', 'Clear filters') }}
             </button>
           </div>
@@ -1369,18 +1285,18 @@ onBeforeUnmount(() => {
                 <tr class="border-b border-slate-200">
                   <th class="w-11 px-3 py-2.5 text-center font-bold text-slate-500">#</th>
                   <th v-for="col in activeColumns" :key="col" class="whitespace-nowrap px-3 py-2.5">
-                    <button
-                      type="button"
+                    <button type="button"
                       class="inline-flex cursor-pointer items-center gap-1 font-mono font-bold text-slate-700 hover:text-primary-800"
-                      @click="toggleSort(col)"
-                    >
+                      @click="toggleSort(col)">
                       <span>{{ col }}</span>
                       <ArrowUp v-if="sortColumn === col && sortDir === 'asc'" class="size-3" aria-hidden="true" />
-                      <ArrowDown v-else-if="sortColumn === col && sortDir === 'desc'" class="size-3" aria-hidden="true" />
+                      <ArrowDown v-else-if="sortColumn === col && sortDir === 'desc'" class="size-3"
+                        aria-hidden="true" />
                       <ArrowUpDown v-else class="size-3 opacity-35" aria-hidden="true" />
                     </button>
                   </th>
-                  <th class="w-24 whitespace-nowrap px-3 py-2.5 text-right font-bold text-slate-700">{{ tr('จัดการ', 'Actions') }}</th>
+                  <th class="w-24 whitespace-nowrap px-3 py-2.5 text-right font-bold text-slate-700">
+                    {{ tr('จัดการ', 'Actions') }}</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-100">
@@ -1397,38 +1313,27 @@ onBeforeUnmount(() => {
                     </template>
                   </td>
                 </tr>
-                <tr
-                  v-for="(item, offset) in pagedRows"
-                  :key="item.uid"
-                  :class="highlightedRowUid === item.uid ? 'bg-emerald-50' : 'hover:bg-slate-50'"
-                >
+                <tr v-for="(item, offset) in pagedRows" :key="item.uid"
+                  :class="highlightedRowUid === item.uid ? 'bg-emerald-50' : 'hover:bg-slate-50'">
                   <td class="px-3 py-2 text-center font-mono text-[11px] tabular-nums text-slate-400">
                     {{ (currentPage - 1) * PAGE_SIZE + offset + 1 }}
                   </td>
-                  <td
-                    v-for="col in activeColumns"
-                    :key="col"
-                    class="max-w-52 truncate px-3 py-2 text-slate-800"
-                    :title="String(item.row[col] ?? '')"
-                  >
+                  <td v-for="col in activeColumns" :key="col" class="max-w-52 truncate px-3 py-2 text-slate-800"
+                    :title="String(item.row[col] ?? '')">
                     {{ item.row[col] ?? '' }}
                   </td>
                   <td class="whitespace-nowrap px-3 py-1.5 text-right">
                     <div class="inline-flex items-center gap-1">
-                      <button
-                        type="button"
+                      <button type="button"
                         class="inline-flex size-9 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:border-primary-600 hover:bg-emerald-50 hover:text-primary-800"
                         :aria-label="tr(`แก้ไขแถวที่ ${(currentPage - 1) * PAGE_SIZE + offset + 1}`, `Edit row ${(currentPage - 1) * PAGE_SIZE + offset + 1}`)"
-                        @click="openEditDrawer(item.row, $event)"
-                      >
+                        @click="openEditDrawer(item.row, $event)">
                         <Pencil class="size-3.5" aria-hidden="true" />
                       </button>
-                      <button
-                        type="button"
+                      <button type="button"
                         class="inline-flex size-9 cursor-pointer items-center justify-center rounded-lg border border-red-200 bg-white text-red-600"
                         :aria-label="tr(`ลบแถวที่ ${(currentPage - 1) * PAGE_SIZE + offset + 1}`, `Delete row ${(currentPage - 1) * PAGE_SIZE + offset + 1}`)"
-                        @click="handleDeleteRecord(item.row)"
-                      >
+                        @click="handleDeleteRecord(item.row)">
                         <Trash2 class="size-3.5" aria-hidden="true" />
                       </button>
                     </div>
@@ -1440,13 +1345,16 @@ onBeforeUnmount(() => {
 
           <!-- Pagination -->
           <div v-if="totalPages > 1" class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-            <span class="tabular-nums">{{ tr(`หน้า ${currentPage} จาก ${totalPages}`, `Page ${currentPage} of ${totalPages}`) }}</span>
+            <span
+              class="tabular-nums">{{ tr(`หน้า ${currentPage} จาก ${totalPages}`, `Page ${currentPage} of ${totalPages}`) }}</span>
             <div class="flex items-center gap-1.5">
-              <button type="button" class="btn-ghost min-h-9 px-3 py-1" :disabled="currentPage <= 1" @click="currentPage = Math.max(1, currentPage - 1)">
+              <button type="button" class="btn-ghost min-h-9 px-3 py-1" :disabled="currentPage <= 1"
+                @click="currentPage = Math.max(1, currentPage - 1)">
                 <ChevronLeft class="size-4" aria-hidden="true" />
                 <span>{{ tr('ก่อนหน้า', 'Prev') }}</span>
               </button>
-              <button type="button" class="btn-ghost min-h-9 px-3 py-1" :disabled="currentPage >= totalPages" @click="currentPage = Math.min(totalPages, currentPage + 1)">
+              <button type="button" class="btn-ghost min-h-9 px-3 py-1" :disabled="currentPage >= totalPages"
+                @click="currentPage = Math.min(totalPages, currentPage + 1)">
                 <span>{{ tr('ถัดไป', 'Next') }}</span>
                 <ChevronRight class="size-4" aria-hidden="true" />
               </button>
@@ -1470,7 +1378,8 @@ onBeforeUnmount(() => {
             </span>
           </div>
 
-          <div v-if="groupedHistory.length === 0" class="rounded-xl border border-dashed border-slate-200 px-4 py-10 text-center text-xs text-slate-500">
+          <div v-if="groupedHistory.length === 0"
+            class="rounded-xl border border-dashed border-slate-200 px-4 py-10 text-center text-xs text-slate-500">
             {{ tr('ยังไม่มีประวัติการเปลี่ยนแปลงในชุดข้อมูลนี้', 'No history entries recorded yet.') }}
           </div>
 
@@ -1481,10 +1390,12 @@ onBeforeUnmount(() => {
                 <li v-for="item in grp.items" :key="item.id" class="space-y-1 px-3.5 py-3">
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="flex items-center gap-2">
-                      <span class="font-mono text-[11px] tabular-nums text-slate-400">{{ formatTimeShort(item.timestamp) }}</span>
+                      <span
+                        class="font-mono text-[11px] tabular-nums text-slate-400">{{ formatTimeShort(item.timestamp) }}</span>
                       <span class="font-semibold text-slate-900">{{ tr(item.summaryTh, item.summaryEn) }}</span>
                     </div>
-                    <span v-if="item.version" class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                    <span v-if="item.version"
+                      class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
                       v{{ item.version }}
                     </span>
                   </div>
@@ -1502,14 +1413,17 @@ onBeforeUnmount(() => {
         <!-- Version Snapshots & Recovery -->
         <section class="card space-y-4 lg:col-span-5">
           <div>
-            <h2 class="text-sm font-bold text-slate-900">{{ tr('เวอร์ชันที่สามารถกู้คืนได้', 'Recoverable Versions') }}</h2>
+            <h2 class="text-sm font-bold text-slate-900">{{ tr('เวอร์ชันที่สามารถกู้คืนได้', 'Recoverable Versions') }}
+            </h2>
             <p class="mt-0.5 text-xs text-slate-500">
               {{ tr('ก่อนกู้คืน ระบบจะสำรองเวอร์ชันปัจจุบันไว้ให้เสมอเพื่อป้องกันข้อมูลสูญหาย', 'Your current version is preserved automatically before any restore.') }}
             </p>
           </div>
 
-          <ul v-if="dataset.versionSnapshots.length > 0" class="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white text-xs">
-            <li v-for="rev in dataset.versionSnapshots" :key="rev.id" class="flex items-center justify-between gap-2 px-3.5 py-3">
+          <ul v-if="dataset.versionSnapshots.length > 0"
+            class="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white text-xs">
+            <li v-for="rev in dataset.versionSnapshots" :key="rev.id"
+              class="flex items-center justify-between gap-2 px-3.5 py-3">
               <div class="min-w-0 flex-1">
                 <p class="font-bold text-slate-900">
                   v{{ rev.version }}
@@ -1517,16 +1431,19 @@ onBeforeUnmount(() => {
                 </p>
                 <p class="text-[11px] text-slate-500">
                   {{ rev.savedAt ? new Date(rev.savedAt).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' }) : '' }}
-                  <span v-if="rev.counts?.sections !== undefined"> · {{ rev.counts.sections }} {{ tr('ตอนเรียน', 'sections') }}</span>
+                  <span v-if="rev.counts?.sections !== undefined"> · {{ rev.counts.sections }}
+                    {{ tr('ตอนเรียน', 'sections') }}</span>
                 </p>
               </div>
-              <button type="button" class="btn-ghost min-h-9 shrink-0 px-3 py-1 text-xs" @click="handleRestoreRevision(rev)">
+              <button type="button" class="btn-ghost min-h-9 shrink-0 px-3 py-1 text-xs"
+                @click="handleRestoreRevision(rev)">
                 <RotateCcw class="size-3.5" aria-hidden="true" />
                 <span>{{ tr('กู้คืน', 'Restore') }}</span>
               </button>
             </li>
           </ul>
-          <p v-else class="rounded-xl border border-dashed border-slate-200 px-4 py-8 text-center text-xs text-slate-500">
+          <p v-else
+            class="rounded-xl border border-dashed border-slate-200 px-4 py-8 text-center text-xs text-slate-500">
             {{ tr('ยังไม่มีเวอร์ชันก่อนหน้า เมื่อมีการแก้ไขหรือบันทึกซ้ำ เวอร์ชันเดิมจะถูกเก็บไว้ที่นี่', 'No previous versions yet. Snapshots are created automatically as you edit and save.') }}
           </p>
         </section>
@@ -1540,29 +1457,22 @@ onBeforeUnmount(() => {
       <section class="card space-y-4">
         <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 class="text-base font-bold text-slate-900">{{ tr('คลังข้อมูลและภาคเรียน', 'Data Library & Semesters') }}</h2>
+            <h2 class="text-base font-bold text-slate-900">{{ tr('คลังข้อมูลและภาคเรียน', 'Data Library & Semesters') }}
+            </h2>
             <p class="text-xs text-slate-500">
               {{ tr('เปิดใช้งาน เปลี่ยนชื่อ ทำสำเนา สร้างภาคเรียนใหม่จากข้อมูลเดิม หรือสำรองเป็นไฟล์ JSON', 'Open, rename, duplicate, create new semesters from previous data, or export JSON backups.') }}
             </p>
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
-            <button
-              v-if="dataset.hasAnyData"
-              type="button"
-              class="btn-ghost min-h-10 px-3.5 py-2 text-xs"
-              @click="showSaveBox = !showSaveBox; saveNameInput = dataset.datasetName || dataset.workspaceLabel"
-            >
+            <button v-if="dataset.hasAnyData" type="button" class="btn-ghost min-h-10 px-3.5 py-2 text-xs"
+              @click="showSaveBox = !showSaveBox; saveNameInput = dataset.datasetName || dataset.workspaceLabel">
               <Save class="size-4" aria-hidden="true" />
               <span>{{ tr('บันทึกชุดปัจจุบัน', 'Save current') }}</span>
             </button>
 
-            <button
-              type="button"
-              class="btn min-h-10 px-4 py-2 text-xs"
-              :disabled="!dataset.hasAnyData && !hasSavedDatasets"
-              @click="newSemesterOpen = true"
-            >
+            <button type="button" class="btn min-h-10 px-4 py-2 text-xs"
+              :disabled="!dataset.hasAnyData && !hasSavedDatasets" @click="newSemesterOpen = true">
               <CalendarPlus class="size-4" aria-hidden="true" />
               <span>{{ tr('สร้างภาคเรียนใหม่', 'New semester') }}</span>
             </button>
@@ -1570,13 +1480,12 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- Inline Save Current Dataset Form -->
-        <form v-if="showSaveBox && dataset.hasAnyData" class="flex flex-col gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 sm:flex-row sm:items-center" @submit.prevent="handleSaveNewSnapshot">
-          <input
-            v-model="saveNameInput"
-            type="text"
+        <form v-if="showSaveBox && dataset.hasAnyData"
+          class="flex flex-col gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 sm:flex-row sm:items-center"
+          @submit.prevent="handleSaveNewSnapshot">
+          <input v-model="saveNameInput" type="text"
             :placeholder="tr('ตั้งชื่อชุดข้อมูล เช่น ภาคเรียนที่ 1/2569', 'Dataset name e.g. Semester 1/2026')"
-            class="min-h-10 flex-1 rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900"
-          />
+            class="min-h-10 flex-1 rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900" />
           <div class="flex items-center gap-2">
             <button type="submit" class="btn min-h-10 px-4 text-xs" :disabled="!saveNameInput.trim()">
               {{ tr('บันทึก', 'Save') }}
@@ -1590,13 +1499,15 @@ onBeforeUnmount(() => {
         <!-- Library Filter & Backup Actions -->
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div class="flex items-center gap-2">
-            <label v-if="archivedCount > 0" class="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-600">
+            <label v-if="archivedCount > 0"
+              class="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-600">
               <input v-model="showArchived" type="checkbox" />
               <span>{{ tr(`แสดงที่จัดเก็บแล้ว (${archivedCount})`, `Show archived (${archivedCount})`) }}</span>
             </label>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <button v-if="dataset.hasAnyData" type="button" class="btn-ghost min-h-9 px-3 py-1 text-xs" @click="handleExportJsonBackup">
+            <button v-if="dataset.hasAnyData" type="button" class="btn-ghost min-h-9 px-3 py-1 text-xs"
+              @click="handleExportJsonBackup">
               <Download class="size-3.5" aria-hidden="true" />
               <span>{{ tr('ดาวน์โหลดสำรอง (.JSON)', 'Download backup') }}</span>
             </button>
@@ -1604,41 +1515,34 @@ onBeforeUnmount(() => {
               <FileJson class="size-3.5" aria-hidden="true" />
               <span>{{ tr('กู้คืนจากไฟล์สำรอง', 'Restore backup') }}</span>
             </button>
-            <input ref="backupInputRef" type="file" accept=".json,application/json" class="hidden" @change="handleRestoreJsonBackup" />
+            <input ref="backupInputRef" type="file" accept=".json,application/json" class="hidden"
+              @change="handleRestoreJsonBackup" />
           </div>
         </div>
 
         <!-- Saved Datasets List -->
-        <div v-if="visibleLibraryDatasets.length === 0" class="rounded-xl border border-dashed border-slate-300 px-4 py-10 text-center text-xs text-slate-500">
+        <div v-if="visibleLibraryDatasets.length === 0"
+          class="rounded-xl border border-dashed border-slate-300 px-4 py-10 text-center text-xs text-slate-500">
           {{ tr('ยังไม่มีชุดข้อมูลที่บันทึกไว้ในคลัง — กด "บันทึกชุดปัจจุบัน" ด้านบนเพื่อเก็บไว้ใช้ในครั้งถัดไป', 'No saved datasets yet. Save your active dataset above to reuse it anytime.') }}
         </div>
 
         <ul v-else class="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
-          <li
-            v-for="item in visibleLibraryDatasets"
-            :key="item.id"
+          <li v-for="item in visibleLibraryDatasets" :key="item.id"
             class="flex flex-col gap-3 px-4 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between"
-            :class="dataset.activeSavedId === item.id ? 'bg-emerald-50' : ''"
-          >
+            :class="dataset.activeSavedId === item.id ? 'bg-emerald-50' : ''">
             <div class="min-w-0 flex-1 space-y-1">
               <div class="flex flex-wrap items-center gap-2">
                 <p class="truncate text-sm font-bold text-slate-900">{{ item.name }}</p>
-                <span
-                  v-if="dataset.activeSavedId === item.id"
-                  class="rounded-full bg-primary-700 px-2 py-0.5 text-[10px] font-bold text-white"
-                >
+                <span v-if="dataset.activeSavedId === item.id"
+                  class="rounded-full bg-primary-700 px-2 py-0.5 text-[10px] font-bold text-white">
                   {{ tr('ใช้งานอยู่', 'Active') }}
                 </span>
-                <span
-                  v-if="item.archived"
-                  class="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-700"
-                >
+                <span v-if="item.archived"
+                  class="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
                   {{ tr('จัดเก็บแล้ว', 'Archived') }}
                 </span>
-                <span
-                  class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                  :class="item.backendId ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'"
-                >
+                <span class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                  :class="item.backendId ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'">
                   <Cloud v-if="item.backendId" class="size-3" aria-hidden="true" />
                   <HardDrive v-else class="size-3" aria-hidden="true" />
                   <span>{{ item.backendId ? 'Cloud' : tr('ในเครื่อง', 'Local') }}</span>
@@ -1652,45 +1556,28 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                class="min-h-9 px-3.5 py-1.5 text-xs"
+              <button type="button" class="min-h-9 px-3.5 py-1.5 text-xs"
                 :class="dataset.activeSavedId === item.id ? 'btn-ghost' : 'btn'"
-                :disabled="loadingDatasetId === item.id"
-                @click="handleOpenDataset(item)"
-              >
+                :disabled="loadingDatasetId === item.id" @click="handleOpenDataset(item)">
                 {{ loadingDatasetId === item.id ? tr('กำลังเปิด...', 'Opening...') : tr('เปิด', 'Open') }}
               </button>
-              <button
-                type="button"
-                class="btn-ghost min-h-9 px-2.5 py-1.5 text-xs"
-                :aria-label="tr(`เปลี่ยนชื่อ ${item.name}`, `Rename ${item.name}`)"
-                @click="openRenameModal(item)"
-              >
+              <button type="button" class="btn-ghost min-h-9 px-2.5 py-1.5 text-xs"
+                :aria-label="tr(`เปลี่ยนชื่อ ${item.name}`, `Rename ${item.name}`)" @click="openRenameModal(item)">
                 <Pencil class="size-3.5" aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                class="btn-ghost min-h-9 px-2.5 py-1.5 text-xs"
+              <button type="button" class="btn-ghost min-h-9 px-2.5 py-1.5 text-xs"
                 :aria-label="tr(`ทำสำเนา ${item.name}`, `Duplicate ${item.name}`)"
-                @click="handleDuplicateDataset(item)"
-              >
+                @click="handleDuplicateDataset(item)">
                 <Copy class="size-3.5" aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                class="btn-ghost min-h-9 px-2.5 py-1.5 text-xs"
+              <button type="button" class="btn-ghost min-h-9 px-2.5 py-1.5 text-xs"
                 :aria-label="item.archived ? tr(`เลิกจัดเก็บ ${item.name}`, `Unarchive ${item.name}`) : tr(`จัดเก็บ ${item.name}`, `Archive ${item.name}`)"
-                @click="handleToggleArchive(item)"
-              >
+                @click="handleToggleArchive(item)">
                 <Archive class="size-3.5" aria-hidden="true" />
               </button>
-              <button
-                type="button"
+              <button type="button"
                 class="inline-flex size-9 cursor-pointer items-center justify-center rounded-lg border border-red-200 bg-white text-red-600"
-                :aria-label="tr(`ลบ ${item.name}`, `Delete ${item.name}`)"
-                @click="handleDeleteSaved(item)"
-              >
+                :aria-label="tr(`ลบ ${item.name}`, `Delete ${item.name}`)" @click="handleDeleteSaved(item)">
                 <Trash2 class="size-3.5" aria-hidden="true" />
               </button>
             </div>
@@ -1700,69 +1587,56 @@ onBeforeUnmount(() => {
     </template>
 
     <!-- Accessible Side Drawer for Record Editing + Related Data -->
-    <RecordEditDrawer
-      ref="drawerRef"
-      :open="drawerOpen"
-      :mode="drawerMode"
-      :table-key="activeTableKey"
-      :record="drawerRecord"
-      :tables="dataset.tables"
-      :active-schedule="schedule.activeSchedule"
-      @close="requestCloseDrawer"
-      @save="handleDrawerSave"
-      @dirty-change="(val) => (drawerDirty = val)"
-    />
+    <RecordEditDrawer ref="drawerRef" :open="drawerOpen" :mode="drawerMode" :table-key="activeTableKey"
+      :record="drawerRecord" :tables="dataset.tables" :active-schedule="schedule.activeSchedule"
+      @close="requestCloseDrawer" @save="handleDrawerSave" @dirty-change="(val) => (drawerDirty = val)" />
 
     <!-- Selective Copy New Semester Modal -->
-    <NewSemesterModal
-      :open="newSemesterOpen"
-      @close="newSemesterOpen = false"
-      @created="handleSemesterCreated"
-    />
+    <NewSemesterModal :open="newSemesterOpen" @close="newSemesterOpen = false" @created="handleSemesterCreated" />
 
     <!-- Rename Dataset Modal -->
-    <dialog
-      ref="renameDialogRef"
+    <dialog ref="renameDialogRef"
       class="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl border border-slate-200 bg-white p-0 text-slate-800 shadow-2xl backdrop:bg-slate-950/55"
-      @cancel.prevent="closeRenameModal"
-      @click="(e) => e.target === renameDialogRef && closeRenameModal()"
-    >
+      @cancel.prevent="closeRenameModal" @click="(e) => e.target === renameDialogRef && closeRenameModal()">
       <form class="space-y-4 p-6" @submit.prevent="confirmRename">
         <h2 class="text-base font-bold text-slate-900">{{ tr('เปลี่ยนชื่อชุดข้อมูล', 'Rename dataset') }}</h2>
-        <input
-          v-model="renameInput"
-          type="text"
-          :aria-label="tr('ชื่อชุดข้อมูลใหม่', 'New dataset name')"
-          class="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900"
-        />
+        <input v-model="renameInput" type="text" :aria-label="tr('ชื่อชุดข้อมูลใหม่', 'New dataset name')"
+          class="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900" />
         <div class="flex justify-end gap-2">
-          <button type="button" class="btn-ghost min-h-10 px-4 text-xs" @click="closeRenameModal">{{ tr('ยกเลิก', 'Cancel') }}</button>
-          <button type="submit" class="btn min-h-10 px-4 text-xs" :disabled="!renameInput.trim()">{{ tr('บันทึกชื่อ', 'Save name') }}</button>
+          <button type="button" class="btn-ghost min-h-10 px-4 text-xs"
+            @click="closeRenameModal">{{ tr('ยกเลิก', 'Cancel') }}</button>
+          <button type="submit" class="btn min-h-10 px-4 text-xs"
+            :disabled="!renameInput.trim()">{{ tr('บันทึกชื่อ', 'Save name') }}</button>
         </div>
       </form>
     </dialog>
 
     <!-- 3-Way Unsaved Changes Confirmation Dialog -->
-    <dialog
-      ref="unsavedDialogRef"
+    <dialog ref="unsavedDialogRef"
       class="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl border border-slate-200 bg-white p-0 text-slate-800 shadow-2xl backdrop:bg-slate-950/55"
       @cancel.prevent="finishUnsavedDecision('continue')"
-      @click="(e) => e.target === unsavedDialogRef && finishUnsavedDecision('continue')"
-    >
+      @click="(e) => e.target === unsavedDialogRef && finishUnsavedDecision('continue')">
       <div class="space-y-4 p-6">
         <div class="flex items-start gap-3">
-          <div class="mt-0.5 inline-flex size-10 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
+          <div
+            class="mt-0.5 inline-flex size-10 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
             <AlertTriangle class="size-5" aria-hidden="true" />
           </div>
           <div>
-            <h2 class="text-base font-bold text-slate-900">{{ tr('มีการเปลี่ยนแปลงที่ยังไม่ได้บันทึก', 'Unsaved changes') }}</h2>
-            <p class="mt-1 text-sm text-slate-600">{{ tr('ต้องการบันทึกก่อนดำเนินการต่อหรือไม่?', 'Do you want to save before continuing?') }}</p>
+            <h2 class="text-base font-bold text-slate-900">
+              {{ tr('มีการเปลี่ยนแปลงที่ยังไม่ได้บันทึก', 'Unsaved changes') }}</h2>
+            <p class="mt-1 text-sm text-slate-600">
+              {{ tr('ต้องการบันทึกก่อนดำเนินการต่อหรือไม่?', 'Do you want to save before continuing?') }}</p>
           </div>
         </div>
         <div class="flex flex-wrap justify-end gap-2 pt-2">
-          <button type="button" class="btn-ghost min-h-10 px-3.5 text-xs" @click="finishUnsavedDecision('continue')">{{ tr('แก้ไขต่อ', 'Continue editing') }}</button>
-          <button type="button" class="inline-flex min-h-10 cursor-pointer items-center rounded-xl border border-red-200 bg-white px-3.5 text-xs font-semibold text-red-700" @click="finishUnsavedDecision('discard')">{{ tr('ไม่บันทึก', 'Discard') }}</button>
-          <button type="button" class="btn min-h-10 px-4 text-xs" @click="finishUnsavedDecision('save')">{{ tr('บันทึก', 'Save') }}</button>
+          <button type="button" class="btn-ghost min-h-10 px-3.5 text-xs"
+            @click="finishUnsavedDecision('continue')">{{ tr('แก้ไขต่อ', 'Continue editing') }}</button>
+          <button type="button"
+            class="inline-flex min-h-10 cursor-pointer items-center rounded-xl border border-red-200 bg-white px-3.5 text-xs font-semibold text-red-700"
+            @click="finishUnsavedDecision('discard')">{{ tr('ไม่บันทึก', 'Discard') }}</button>
+          <button type="button" class="btn min-h-10 px-4 text-xs"
+            @click="finishUnsavedDecision('save')">{{ tr('บันทึก', 'Save') }}</button>
         </div>
       </div>
     </dialog>

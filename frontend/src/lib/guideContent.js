@@ -83,6 +83,291 @@ export function getWalkthroughSteps() {
   ]
 }
 
+/**
+ * Detailed visual step-by-step instructions paired with real app screenshots
+ * and numbered callout pins (①, ②, ③) for both the PDF manual and web preview.
+ */
+export function getIllustratedStepGuides() {
+  return [
+    {
+      step: '1',
+      route: '/upload',
+      imagePath: '/guide/step1-upload.png',
+      title: tr('ขั้นตอนที่ 1: นำเข้าข้อมูลตารางสอน (/upload)', 'Step 1: Import Scheduling Data (/upload)'),
+      goal: tr(
+        'นำเข้าข้อมูลทั้ง 9 ตารางเข้าสู่ระบบ หรือเรียกเปิดชุดข้อมูลที่เคยบันทึกไว้แล้ว',
+        'Import all 9 scheduling tables into your workspace or reopen a previously saved dataset.',
+      ),
+      outcome: tr(
+        'แถบความคืบหน้าด้านบนจะแสดง "นำเข้าแล้ว 9 จาก 9 ตาราง" และปุ่ม "ตรวจสอบข้อมูล →" จะปรากฏด้านล่างเพื่อไปขั้นตอนถัดไป',
+        'The progress bar updates to "Imported 9 of 9 tables" and the sticky "Validate data →" bar appears at the bottom.',
+      ),
+      callouts: [
+        {
+          num: '1',
+          xPct: 52,
+          yPct: 51,
+          label: tr('กดปุ่ม "เลือกไฟล์" หรือลากไฟล์มาวางในกรอบประ', 'Click "Choose files" or drag files into the dropzone'),
+          detail: tr(
+            'รองรับไฟล์ Excel (.xlsx/.xls 9 ชีต), .CSV หลายไฟล์ หรือ .ZIP หากไฟล์ใดผิดประเภท กรอบนี้จะแจ้งเตือนพร้อมปุ่มเลือกไฟล์ใหม่ทันทีโดยไม่ลบตารางที่นำเข้าแล้ว',
+            'Supports 9-sheet Excel (.xlsx/.xls), multiple CSVs, or ZIP. Invalid files show inline recovery without removing valid tables.',
+          ),
+        },
+        {
+          num: '2',
+          xPct: 88,
+          yPct: 69,
+          label: tr('คลังชุดข้อมูลที่บันทึกไว้ (ปุ่ม "คลังทั้งหมด" / "บันทึก")', 'Saved Datasets Library ("Library" / "Save")'),
+          detail: tr(
+            'คลิกชิปชุดข้อมูลล่าสุดเพื่อเปิดใช้งานต่อได้ทันทีโดยไม่ต้องอัปโหลดใหม่ หรือพิมพ์ชื่อชุดข้อมูลแล้วกด "บันทึก" เพื่อเก็บไว้ใช้ครั้งถัดไป',
+            'Click a recent dataset chip to resume work immediately without re-uploading, or name and save the active dataset.',
+          ),
+        },
+        {
+          num: '3',
+          xPct: 90,
+          yPct: 17,
+          label: tr('ปุ่ม "คู่มือและเทมเพลต" (และแผงชุดข้อมูลตัวอย่างด้านล่าง)', '"Guide & Templates" (plus Sample Datasets below)'),
+          detail: tr(
+            'กดเพื่อโหลดไฟล์เทมเพลต Excel 9 ชีต หรือเลื่อนลงมาใต้การ์ดคลังเพื่อกด "ชุดข้อมูลตัวอย่าง" / "สำรอง JSON" / "กู้คืน JSON"',
+            'Download the 9-sheet Excel template, or use the Sample Datasets & JSON Backup card right below the library.',
+          ),
+        },
+      ],
+    },
+    {
+      step: '2',
+      route: '/validate',
+      imagePath: '/guide/step2-validate.png',
+      title: tr('ขั้นตอนที่ 2: ตรวจสอบและทำความสะอาดข้อมูล (/validate)', 'Step 2: Validate & Auto-Clean Data (/validate)'),
+      goal: tr(
+        'ตรวจจับข้อมูลซ้ำ รหัสครู/ห้องที่ขาดหาย ชื่อวันผิดรูปแบบ หรือตัวเลขที่เก็บเป็นข้อความ แล้วแก้ไขให้สะอาดก่อนจัดตาราง',
+        'Detect duplicates, missing foreign keys, invalid day names, or text-formatted numbers and clean them safely.',
+      ),
+      outcome: tr(
+        'เมื่อปัญหาครบ 0 รายการ หน้าจอจะแสดงการ์ดสีเขียว "ตรวจสอบข้อมูลเรียบร้อยแล้ว" พร้อมปุ่ม "จัดตารางอัตโนมัติ →"',
+        'Once all blocking issues reach 0, a green "Validation passed" banner appears with the primary "Generate schedule →" button.',
+      ),
+      callouts: [
+        {
+          num: '1',
+          xPct: 16,
+          yPct: 41,
+          label: tr('สลับแท็บ "แก้อัตโนมัติได้" และ "ต้องแก้เอง"', 'Switch between "Auto-fixable" and "Manual review"'),
+          detail: tr(
+            'ระบบแยกข้อผิดพลาดที่แก้ได้อย่างปลอดภัย (เช่น ตัดช่องว่าง ปรับชื่อวันให้ตรงมาตรฐาน) ออกจากรายการที่ครูควรตรวจสอบด้วยตนเอง',
+            'Safe deterministic fixes (whitespace, standard day names) are separated cleanly from items requiring teacher review.',
+          ),
+        },
+        {
+          num: '2',
+          xPct: 86,
+          yPct: 51,
+          label: tr('กดปุ่มสีเขียว "แก้ไข N รายการที่เลือก"', 'Click "Fix N selected issues"'),
+          detail: tr(
+            'ติ๊กเลือกหรือยกเลิกรายการที่ต้องการแก้ จากนั้นกดปุ่มหลักนี้เพื่อแก้พร้อมกันทั้งหมด (สามารถกดปุ่ม "ย้อนกลับ" ได้ทุกเมื่อหากต้องการคืนค่า)',
+            'Check or uncheck specific items, then apply all selected fixes at once (Undo remains available afterward).',
+          ),
+        },
+        {
+          num: '3',
+          xPct: 26,
+          yPct: 73,
+          label: tr('ตรวจสอบ "ค่าเดิม → ค่าใหม่" หรือกด "ดูข้อมูลต้นทาง"', 'Inspect "Before → After" or click "View source"'),
+          detail: tr(
+            'แต่ละรายการจะแสดงชื่อตาราง แถว คอลัมน์ และค่าก่อน-หลังชัดเจน หากต้องการแก้เฉพาะรายการนั้นกด "แก้รายการนี้" ที่มุมขวาล่างของการ์ด',
+            'Each card displays the exact table, row, column, and before/after diff, plus single-item "Fix this" and "View source" buttons.',
+          ),
+        },
+      ],
+    },
+    {
+      step: '3',
+      route: '/generate',
+      imagePath: '/guide/step3-generate.png',
+      title: tr('ขั้นตอนที่ 3: จัดตารางสอนอัตโนมัติด้วย AI (/generate)', 'Step 3: Auto-Generate Timetable with AI (/generate)'),
+      goal: tr(
+        'สั่ง Agentic AI + OR-Tools CP-SAT จัดวางคาบเรียนทุกตอนเรียนให้ครบ 100% โดยไม่ละเมิดกฎบังคับ H1–H12',
+        'Run Agentic AI + OR-Tools CP-SAT to place every class block with zero H1–H12 conflicts.',
+      ),
+      outcome: tr(
+        'หน้าจอแสดงการ์ด "จัดตารางสำเร็จ" พร้อมป้ายสถานะ OPTIMAL/FEASIBLE ค่า Seed และปุ่มสีเขียว "เปิดดูตารางสอน →"',
+        'Displays "Timetable generated" with an OPTIMAL/FEASIBLE badge, reproducible Seed, and the primary "View timetable →" CTA.',
+      ),
+      callouts: [
+        {
+          num: '1',
+          xPct: 31,
+          yPct: 26,
+          label: tr('ดูป้ายสถานะ "OPTIMAL / FEASIBLE" และค่า "Seed"', 'Check "OPTIMAL / FEASIBLE" badge & "Seed"'),
+          detail: tr(
+            'ยืนยันว่าจัดครบทุกช่วงเรียน 0 ข้อขัดแย้ง พร้อมค่า Seed ด้านขวาเพื่อทำซ้ำผลเดิมได้ หากพบเงื่อนไขชนกันล่วงหน้าจะขึ้นกล่องเตือนสีแดงพร้อมปุ่มปิดเงื่อนไขที่ชน',
+            'Confirms 100% placement with 0 conflicts plus reproducible Seed. If pre-check blockers exist, a red alert panel explains why with 1-click disable.',
+          ),
+        },
+        {
+          num: '2',
+          xPct: 16,
+          yPct: 36,
+          label: tr('กดปุ่ม "เปิดดูตารางสอน →" (หรือ "จัดตารางใหม่")', 'Click "View timetable →" (or "Regenerate")'),
+          detail: tr(
+            'ปุ่มสีเขียวหลักจะพาไปหน้าดูและปรับแก้ตารางทันที ส่วนปุ่ม "จัดตารางใหม่" จะแสดงหน้าต่างยืนยันก่อนเสมอเพื่อป้องกันการทับตารางที่ปรับแก้ไว้',
+            'Opens the interactive timetable immediately. "Regenerate" always asks for confirmation before replacing an existing schedule.',
+          ),
+        },
+        {
+          num: '3',
+          xPct: 34,
+          yPct: 49,
+          label: tr('กดเปิด "ตั้งค่าเพิ่มเติม" & "รายละเอียดการทำงาน"', 'Expand "Additional Settings" & "Execution Details"'),
+          detail: tr(
+            'ใช้เพิ่มเงื่อนไขกำหนดเอง (ปักหมุดวิชา/ล็อกเวลาครูหรือกลุ่ม), ปรับน้ำหนักคุณภาพ S1–S3, เปลี่ยน Seed/เวลาคำนวณ และดูอัตราการใช้ความจุห้องแต่ละประเภท',
+            'Configure custom pin/block rules, S1–S3 quality weights, Seed/time limit, room utilization, and solver execution trace.',
+          ),
+        },
+      ],
+    },
+    {
+      step: '4',
+      route: '/timetable',
+      imagePath: '/guide/step4-timetable.png',
+      title: tr('ขั้นตอนที่ 4: ดูและปรับแก้ตารางสอนแบบโต้ตอบ (/timetable)', 'Step 4: View & Edit Timetable Interactively (/timetable)'),
+      goal: tr(
+        'ตรวจสอบตารางสอนครบทุกมุมมอง ลากย้ายคาบด้วยมือ เปลี่ยนห้อง แยก/รวมคาบ และส่งออกภาพ PNG',
+        'Inspect timetables from every perspective, drag-and-drop classes, change rooms, split/merge blocks, and save PNG images.',
+      ),
+      outcome: tr(
+        'ทุกการย้ายหรือปรับแก้จะถูกตรวจชน H1–H12 แบบเรียลไทม์ อัปเดตตารางทันที และกดย้อนกลับ (Undo) ได้ทุกครั้ง',
+        'Every edit is validated against H1–H12 in real time, updates the timetable immediately, and supports full Undo.',
+      ),
+      callouts: [
+        {
+          num: '1',
+          xPct: 24,
+          yPct: 27,
+          label: tr('เลือกมุมมอง 4 แบบ: กลุ่มเรียน / ครู / ห้อง / นักศึกษา (H4)', 'Switch 4 views: Groups / Teachers / Rooms / Students (H4)'),
+          detail: tr(
+            'เลือกมุมมองที่ต้องการแล้วเลือกชื่อจากช่อง dropdown หรือกดปุ่มลูกศร < > เพื่อไล่ตรวจทีละกลุ่ม/ครู/ห้องได้อย่างรวดเร็ว',
+            'Pick any entity perspective, choose a specific group/teacher/room/student, or step through items with < >.',
+          ),
+        },
+        {
+          num: '2',
+          xPct: 78,
+          yPct: 27,
+          label: tr('ปุ่มสลับ "โหมดสี" / "ขาวดำทางการ" และ "ตัวกรอง"', 'Toggle "Colorful" / "Formal B&W" & "Options"'),
+          detail: tr(
+            'สลับดูแบบแยกสีรายวิชาหรือแบบขาวดำทางการ (พื้นขาวคมชัดแม้เปิดโหมดมืด) พร้อมปุ่ม "โหลดภาพ PNG" และ "ส่งออกเอกสาร →" ด้านขวาบน',
+            'Switch between color-coded blocks and crisp print-ready B&W mode, plus Save PNG and Export buttons at top-right.',
+          ),
+        },
+        {
+          num: '3',
+          xPct: 55,
+          yPct: 55,
+          label: tr('กดค้างลากย้ายคาบ หรือคลิกคาบเพื่อดูรายละเอียด/เปลี่ยนห้อง', 'Drag blocks to green slots, or click to edit'),
+          detail: tr(
+            'กดค้างแล้วลากไปยังช่องสีเขียว ("วางได้") ช่องสีแดงจะระบุเหตุผลที่ชนทันที หรือคลิกที่คาบเพื่อเปลี่ยนห้อง แยกคาบ รวมคาบ และกดย้อนกลับได้',
+            'Hold and drag onto green valid slots (red slots explain exact conflicts), or click a block to change room, split, or merge.',
+          ),
+        },
+      ],
+    },
+    {
+      step: '5',
+      route: '/export',
+      imagePath: '/guide/step5-export.png',
+      title: tr('ขั้นตอนที่ 5: ส่งออกเอกสารทางการและรายงาน (/export)', 'Step 5: Export Official Documents & Reports (/export)'),
+      goal: tr(
+        'ใส่โลโก้และชื่อสถานศึกษา แล้วดาวน์โหลดไฟล์ตารางสอนครบทุกรูปแบบทั้ง CSV, Excel, PDF ทางการ และรายงานตรวจสอบ',
+        'Add institution branding and export CSV, multi-sheet Excel, official B&W A4 PDF, and H1–H12 audit reports.',
+      ),
+      outcome: tr(
+        'ได้ไฟล์เอกสารพร้อมพิมพ์ส่งฝ่ายวิชาการและส่งกรรมการได้ทันที โดยภาษาไทยแสดงผลถูกต้อง 100%',
+        'Produces print-ready official Thai vocational timetables and UTF-8 BOM CSV files immediately.',
+      ),
+      callouts: [
+        {
+          num: '1',
+          xPct: 34,
+          yPct: 29,
+          label: tr('แถบยืนยันความถูกต้อง H1–H12 ก่อนส่งออก', 'H1–H12 Verification Status Bar'),
+          detail: tr(
+            'ตรวจสอบให้แน่ใจว่าขึ้นเครื่องหมายถูกสีเขียว "0 ข้อขัดแย้ง" พร้อมคะแนน S1–S3 และ Seed ครบถ้วน หากต้องการแก้เพิ่มกด "กลับไปดู/แก้ตาราง"',
+            'Verify 0 hard conflicts, S1–S3 quality scores, and Seed before exporting; click "Back to Timetable" if edits are needed.',
+          ),
+        },
+        {
+          num: '2',
+          xPct: 20,
+          yPct: 64,
+          label: tr('กด "อัปโหลดโลโก้" และกรอกชื่อวิทยาลัย / ภาคเรียน', 'Upload College Logo & Enter Institution / Term'),
+          detail: tr(
+            'รองรับภาพ PNG/JPG/WebP ระบบจำข้อมูลหัวกระดาษให้อัตโนมัติและนำไปใส่บนหัวตาราง Excel และ PDF ทางการ (สอศ.) ทุกหน้า',
+            'Upload a PNG/JPG/WebP logo and set your college name & semester; automatically saved and printed on every Excel & PDF sheet.',
+          ),
+        },
+        {
+          num: '3',
+          xPct: 52,
+          yPct: 86,
+          label: tr('เลือกดาวน์โหลด CSV / Excel แยกชีต / PDF A4 ทางการ', 'Export CSV / Multi-Sheet Excel / Official A4 PDF'),
+          detail: tr(
+            'เลือกส่งออก schedule_result.csv (6 คอลัมน์), Excel แยก 1 ชีตต่อ 1 ตารางพร้อมสรุป ท-ป-น-ช, หรือ PDF ขาวดำ A4 แนวนอน/แนวตั้ง รวมถึงรายงาน H1–H12 และ ZIP ชุดข้อมูลสะอาด',
+            'Download competition CSV (6 cols), multi-sheet Excel with credit tables, A4 Landscape/Portrait formal PDF, audit report, or cleaned ZIP.',
+          ),
+        },
+      ],
+    },
+    {
+      step: '6',
+      route: '/summary',
+      imagePath: '/guide/step6-summary.png',
+      title: tr('ขั้นตอนที่ 6: สรุปและจัดการข้อมูลข้ามภาคเรียน (/summary)', 'Step 6: Summary & Multi-Semester Data Center (/summary)'),
+      goal: tr(
+        'อัปโหลดครั้งเดียว แก้ไขรายแถว ดูประวัติ/กู้คืนเวอร์ชัน และสร้างภาคเรียนใหม่จากข้อมูลเดิมโดยไม่ต้องอัปโหลด Excel ใหม่ทุกรอบ',
+        'Upload once, edit records inline, recover previous versions, and spin up new semesters from existing master data.',
+      ),
+      outcome: tr(
+        'ข้อมูลถูกบันทึกและซิงก์อย่างปลอดภัย พร้อมแจ้งเตือนอัตโนมัติเมื่อการแก้ข้อมูลกระทบตารางสอนที่มีอยู่',
+        'Data stays safely persisted and synced, with automatic impact warnings whenever an edit affects an existing schedule.',
+      ),
+      callouts: [
+        {
+          num: '1',
+          xPct: 20,
+          yPct: 19,
+          label: tr('ตัวเลือกชุดข้อมูล/ภาคเรียน และป้ายสถานะการซิงก์', 'Dataset / Semester Switcher & Live Sync Badge'),
+          detail: tr(
+            'สลับระหว่างชุดข้อมูลที่บันทึกไว้ได้ทันที ส่วนมุมขวาบนแสดงสถานะการบันทึกจริง (บันทึกแล้วบนคลาวด์ / บันทึกไว้ในเครื่องเท่านั้น / กำลังบันทึก)',
+            'Switch saved semesters anytime; top-right badge shows honest persistence status (Cloud synced / Local only / Saving).',
+          ),
+        },
+        {
+          num: '2',
+          xPct: 29,
+          yPct: 27,
+          label: tr('สลับ 4 แท็บ: ภาพรวม / ข้อมูลทั้งหมด / ประวัติ / คลังข้อมูล', '4 Tabs: Overview / All Data / History / Data Library'),
+          detail: tr(
+            'แท็บ "ข้อมูลทั้งหมด" ค้นหาข้าม 9 ตาราง แก้ไขรายแถวพร้อมดูข้อมูลที่เกี่ยวข้องได้; แท็บ "ประวัติ" กู้คืนเวอร์ชันเดิมได้; แท็บ "คลังข้อมูล" กด "สร้างภาคเรียนใหม่" เพื่อคัดลอกครู ห้อง รายวิชาข้ามเทอมได้ทันที',
+            'Use All Data for global search & record editing, History for version restore, and Data Library → New Semester to copy master tables forward.',
+          ),
+        },
+        {
+          num: '3',
+          xPct: 51,
+          yPct: 59,
+          label: tr('สถานะการดำเนินงานทั้ง 5 ขั้น & ปุ่มขั้นตอนถัดไป', 'Live Workflow Status & Contextual Next Action'),
+          detail: tr(
+            'คลิกตัวเลขสถิติ (เช่น นักศึกษา ครู ห้องเรียน) เพื่อเปิดตารางนั้นทันที และหากแก้ไขความจุห้องหรือเวลาครูจนกระทบตารางสอน ระบบจะขึ้นแถบเตือนสีเหลืองระบุตอนเรียนที่ได้รับผลกระทบ',
+            'Click any metric tile to jump straight to that table; constraint-affecting edits automatically display an amber schedule impact alert.',
+          ),
+        },
+      ],
+    },
+  ]
+}
+
 export function getQuickTips() {
   return [
     {
@@ -150,7 +435,7 @@ export function getGuideFaqs() {
       q: tr('เปิดไฟล์ CSV ผลลัพธ์ใน Microsoft Excel แล้วภาษาไทยจะเพี้ยนหรือไม่?', 'Will Thai text look garbled when opening exported CSV files in Excel?'),
       a: tr(
         'ไม่เพี้ยนครับ ระบบใส่ UTF-8 BOM ให้ทุกไฟล์ CSV (ทั้งเทมเพลตและ schedule_result.csv) จึงดับเบิลคลิกเปิดใน Microsoft Excel ได้ทันทีพร้อมภาษาไทยที่ถูกต้องครบถ้วน',
-        'No. All exported CSV files include a UTF-8 BOM header so Thai day names and text open cleanly in Microsoft Excel.',
+        'No. All exported CSV files include a UTF-8 BOM header so Thai day names and titles open cleanly in Microsoft Excel.',
       ),
     },
   ]
