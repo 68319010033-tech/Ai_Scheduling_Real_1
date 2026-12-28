@@ -287,9 +287,6 @@ const primaryNextAction = computed(() => {
   if (!dataset.hasAnyData) {
     return { label: tr('นำเข้าข้อมูล', 'Import data'), to: '/upload' }
   }
-  const currentStep = computed(
-    () => workflowRows.value.find((r) => r.to === primaryNextAction.value.to) || workflowRows.value[0],
-  )
   if (!dataset.allTablesLoaded) {
     return { label: tr('เพิ่มข้อมูลที่เหลือ', 'Import missing tables'), to: '/upload' }
   }
@@ -308,6 +305,12 @@ const primaryNextAction = computed(() => {
   }
   return { label: tr('เปิดดูตารางสอน', 'Open timetable'), to: '/timetable' }
 })
+
+const currentStep = computed(
+  () =>
+    workflowRows.value.find((r) => r.to === primaryNextAction.value.to) ||
+    workflowRows.value[0] || { id: '', title: '', summary: '' },
+)
 
 // Real recent activity (3-5 latest entries from store)
 const recentActivities = computed(() => (dataset.activityHistory || []).slice(0, 5))
@@ -1051,7 +1054,7 @@ onBeforeUnmount(() => {
         <ol class="flex flex-col gap-3 sm:flex-row">
           <li v-for="(row, i) in workflowRows" :key="row.id" class="flex-1">
             <RouterLink :to="row.to" class="flex gap-3 sm:flex-col"
-              :aria-current="row.id === currentStep.id ? 'step' : undefined">
+              :aria-current="row.id === currentStep?.id ? 'step' : undefined">
               <span class="flex items-center gap-2">
                 <span
                   class="inline-flex size-9 shrink-0 items-center justify-center rounded-full border-2 text-sm font-bold"
@@ -1059,7 +1062,7 @@ onBeforeUnmount(() => {
               row.state === 'done' ? 'border-primary-700 bg-primary-700 text-white'
                       : row.state === 'error' ? 'border-red-600 bg-red-50 text-red-700'
                         : row.state === 'warn' ? 'border-amber-600 bg-amber-50 text-amber-800'
-                          : row.id === currentStep.id ? 'border-primary-700 bg-emerald-50 text-primary-900'
+                          : row.id === currentStep?.id ? 'border-primary-700 bg-emerald-50 text-primary-900'
                             : 'border-slate-300 bg-white text-slate-500'
                     ">
                   <CheckCircle2 v-if="row.state === 'done'" class="size-5" aria-hidden="true" />
@@ -1080,8 +1083,8 @@ onBeforeUnmount(() => {
 
         <div class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
           <div>
-            <h2 class="text-lg font-bold text-primary-900">{{ currentStep.title }}</h2>
-            <p class="text-sm text-slate-600">{{ currentStep.summary }}</p>
+            <h2 class="text-lg font-bold text-primary-900">{{ currentStep?.title }}</h2>
+            <p class="text-sm text-slate-600">{{ currentStep?.summary }}</p>
           </div>
           <RouterLink :to="primaryNextAction.to" class="btn min-h-12 px-6 text-sm">
             {{ primaryNextAction.label }}
@@ -1103,7 +1106,57 @@ onBeforeUnmount(() => {
         <section class="card space-y-3 lg:col-span-3">
           <h2 class="text-base font-bold text-slate-900">{{ tr('สิ่งที่ต้องดู', 'Needs attention') }}</h2>
 
-          <!-- วาง section "scheduleImpact" และ "allTablesLoaded" เดิมตรงนี้ -->
+          <!-- Real Schedule Impact Warning -->
+          <div
+            v-if="dataset.scheduleImpact?.affectsSchedule && schedule.hasValidResult"
+            role="alert"
+            class="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4"
+          >
+            <div class="flex items-start gap-2.5">
+              <AlertTriangle class="mt-0.5 size-5 shrink-0 text-amber-700" aria-hidden="true" />
+              <div class="space-y-1 text-xs">
+                <h3 class="text-sm font-bold text-amber-900">
+                  {{ tr('ข้อมูลมีการเปลี่ยนแปลงหลังจัดตาราง', 'Data changed after schedule generation') }}
+                </h3>
+                <p class="text-amber-900">{{ tr(dataset.scheduleImpact.summaryTh, dataset.scheduleImpact.summaryEn) }}</p>
+                <p v-if="dataset.scheduleImpact.affectedSections?.length > 0" class="font-semibold text-amber-900">
+                  {{
+                    tr(
+                      `มี ${dataset.scheduleImpact.affectedSections.length} ตอนเรียนที่อาจได้รับผลกระทบ: ${dataset.scheduleImpact.affectedSections.slice(0, 6).join(', ')}`,
+                      `${dataset.scheduleImpact.affectedSections.length} scheduled section(s) may be affected: ${dataset.scheduleImpact.affectedSections.slice(0, 6).join(', ')}`,
+                    )
+                  }}
+                </p>
+              </div>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" class="btn-ghost min-h-9 border-amber-300 bg-white px-3 text-xs text-amber-900" @click="jumpToTable('sections')">
+                {{ tr('ดูรายการตอนเรียน', 'Inspect sections') }}
+              </button>
+              <RouterLink to="/validate" class="btn min-h-9 px-3.5 text-xs">
+                {{ tr('ตรวจสอบข้อมูลอีกครั้ง', 'Revalidate data') }}
+              </RouterLink>
+            </div>
+          </div>
+
+          <!-- Incomplete Dataset Callout -->
+          <div
+            v-if="!dataset.allTablesLoaded"
+            class="flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div class="space-y-1 text-xs">
+              <p class="text-sm font-bold text-amber-900">
+                {{ tr(`นำเข้าแล้ว ${dataset.loadedCount} จาก 9 ตาราง`, `Imported ${dataset.loadedCount} of 9 tables`) }}
+              </p>
+              <p class="text-amber-900">
+                {{ tr('ข้อมูลที่ยังขาด:', 'Missing tables:') }}
+                {{ dataset.missingTables.map((m) => getTableFriendlyLabel(m.key)).join(', ') }}
+              </p>
+            </div>
+            <RouterLink to="/upload" class="btn min-h-10 shrink-0 px-4 text-xs">
+              {{ tr('เพิ่มข้อมูลที่เหลือ', 'Import missing tables') }}
+            </RouterLink>
+          </div>
 
           <p v-if="dataset.allTablesLoaded && !(dataset.scheduleImpact?.affectsSchedule && schedule.hasValidResult)"
             class="text-sm text-slate-600">
