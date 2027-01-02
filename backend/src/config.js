@@ -22,6 +22,16 @@ function parseStrictPositiveInt(raw, fallback, name) {
   return num;
 }
 
+function parseCpuQuota(raw) {
+  const str = String(raw ?? '').trim();
+  if (str === '') return ''; // the worker detects the container limit itself
+  const num = Number(str);
+  if (!Number.isFinite(num) || num <= 0) {
+    throw new Error(`Invalid numeric config SOLVER_CPU_QUOTA: "${raw}" (expected vCPU count such as 0.1)`);
+  }
+  return str;
+}
+
 function parseBool(raw, fallback) {
   if (raw === undefined || raw === null || raw === '') return fallback;
   if (typeof raw === 'boolean') return raw;
@@ -95,6 +105,7 @@ export function loadConfig(overrides = {}) {
     brevoSenderEmail: String(env.BREVO_SENDER_EMAIL || '').trim(),
     brevoSenderName: String(env.BREVO_SENDER_NAME || 'AI Scheduling').trim(),
     pythonBin: String(env.PYTHON_BIN || '').trim(),
+    solverCpuQuota: parseCpuQuota(env.SOLVER_CPU_QUOTA),
     maxConcurrentJobs: parseStrictPositiveInt(env.MAX_CONCURRENT_JOBS, 1, 'MAX_CONCURRENT_JOBS'),
     defaultTimeLimitSec: parseStrictPositiveInt(env.DEFAULT_TIME_LIMIT_SEC, 10, 'DEFAULT_TIME_LIMIT_SEC'),
     maxTimeLimitSec: parseStrictPositiveInt(env.MAX_TIME_LIMIT_SEC, 60, 'MAX_TIME_LIMIT_SEC'),

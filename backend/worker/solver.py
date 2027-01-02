@@ -23,14 +23,25 @@ Strategies:
   - greedy:  Simple deterministic chronological baseline (no repair, no CP-SAT, no soft polish)
   - cpsat:   Pure Google OR-Tools CP-SAT feasibility solver (single-vCPU tuned, no soft objective)
   - csp:     Fast Bitmask MRV + Ejection-Chain CSP feasibility solver (no soft polish)
-  - agentic: Multi-Stage Hybrid Agentic CP-SAT (default):
-               Stage 1: FeasibilityPrecheckAgent (<50ms mathematical infeasibility diagnostics)
-               Stage 2: WarmStartHintAgent (Bitmask MRV + Ejection-Chain + Focused SA -> 0-violation hint)
-               Stage 3: CPSATOptimizerAgent (Google OR-Tools CpModel + AddHint + exact S1/S2/S3 minimization)
+  - agentic: Multi-Stage Hybrid Agentic CP-SAT (default). Each stage only runs if it can still help:
+               Stage 1: FeasibilityPrecheckAgent (mathematical infeasibility diagnostics)
+               Stage 2: WarmStartHintAgent (Bitmask MRV + Ejection-Chain -> 0-violation schedule)
+               Stage 3: AnnealingOptimizerAgent (bitmask simulated annealing on S1/S2/S3; stops as
+                        soon as the cost reaches a proven lower bound, i.e. the schedule is OPTIMAL)
+               Stage 4: CPSATOptimizerAgent (Google OR-Tools CpModel + full AddHint). Skipped when the
+                        schedule is already proven optimal or the CPU budget is too small for it to pay off.
+
+CPU budget:
+  Deadlines are wall-clock, but a throttled container (Render free = 0.1 vCPU) only gets
+  quota * wall seconds of CPU. Work is therefore sized from CPU_QUOTA * timeLimitSec. The quota comes
+  from SOLVER_CPU_QUOTA, else the cgroup limit, else 1.0. Annealing length is an iteration count, not
+  a clock reading, so the same seed + quota + timeLimitSec gives the same schedule as long as the
+  host is fast enough to finish inside timeLimitSec.
 """
 
 import json
 import math
+import os
 import random
 import sys
 import time
@@ -56,6 +67,58 @@ def ensure_ortools():
         ORTOOLS_VERSION = None
         cp_model = None
     return HAS_ORTOOLS
+
+
+# --- CPU budget tuning -------------------------------------------------------------------------
+# Annealing moves assumed per CPU-second. Deliberately low (a laptop core does ~500k) so that slow
+# shared cloud cores still finish inside timeLimitSec.
+SA_ITERS_PER_CPU_SEC = 250_000
+# Fraction of the CPU budget given to annealing; the rest covers startup, parsing and warm start.
+SA_BUDGET_SHARE = 0.6
+SA_MIN_ITERS = 5_000
+SA_MAX_ITERS_PER_MEETING = 5_000
+SA_T_START = 4.5
+SA_T_END = 0.3
+SA_SWAP_PROB = 0.15
+# CPU-seconds that must be left to start CP-SAT as a feasibility fallback for the CSP
+CPSAT_MIN_FALLBACK_CPU_SEC = 1.5
+# CP-SAT as an optimizer on top of annealing: a fixed cost (ortools import, model build), then about
+# 0.02 CPU-seconds per meeting for each unit of deterministic time. Below one unit it finds nothing.
+CPSAT_FIXED_CPU_SEC = 1.5
+CPSAT_CPU_SEC_PER_DET_MEETING = 0.02
+CPSAT_BUDGET_SHARE = 0.5  # leave slack so the wall-clock deadline does not cut a reproducible run short
+CPSAT_MIN_DET = 1.0
+CPSAT_MAX_DET = 2.0
+
+
+def detect_cpu_quota():
+    """CPU cores this process may use, capped at 1.0 because every stage is single-threaded."""
+    raw = os.environ.get("SOLVER_CPU_QUOTA", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return min(1.0, val)
+        except ValueError:
+            pass
+    try:  # cgroup v2: "<quota> <period>" or "max <period>"
+        with open("/sys/fs/cgroup/cpu.max", encoding="ascii") as fh:
+            quota, period = fh.read().split()[:2]
+        if quota != "max":
+            return max(0.01, min(1.0, int(quota) / int(period)))
+        return 1.0
+    except (OSError, ValueError, ZeroDivisionError):
+        pass
+    try:  # cgroup v1
+        with open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", encoding="ascii") as fh:
+            quota = int(fh.read())
+        with open("/sys/fs/cgroup/cpu/cpu.cfs_period_us", encoding="ascii") as fh:
+            period = int(fh.read())
+        if quota > 0:
+            return max(0.01, min(1.0, quota / period))
+    except (OSError, ValueError, ZeroDivisionError):
+        pass
+    return 1.0
 
 
 def emit_progress(stage, pct, message):
@@ -735,144 +798,390 @@ def solve_csp_feasible(prob, rng, deadline, prefer_compact=True):
     return best_state, [i for i in range(n) if best_state.assignment[i] is None]
 
 
-def polish_warm_start(state, rng, deadline):
-    """Fast deterministic pre-polish so CP-SAT receives an ultra-strong AddHint warm-start."""
+def teacher_spread_lower_bounds(prob, max_states=4000):
+    """
+    Smallest (max - min) daily load each teacher could possibly have, from their own block lengths,
+    distinct-day rule and availability only. Ignoring groups and rooms makes this a true lower bound,
+    so 2 * sum(bounds) <= soft cost of every valid schedule (S1 and S3 are bounded by 0).
+    """
+    nd = prob["num_days"]
+    meetings = prob["meetings"]
+    by_teacher = defaultdict(list)
+    for sec in prob["sections"]:
+        by_teacher[sec["teacher_id"]].append(sec)
+
+    bounds = {}
+    for tid, secs in by_teacher.items():
+        t = prob["teachers"][tid]
+        cap = [
+            min(t["max_day"], (prob["day_avail"][d] & ~t["unavail"][d]).bit_count())
+            for d in range(nd)
+        ]
+        states = {(0,) * nd}
+        for sec in secs:
+            blocks = [
+                (meetings[i]["length"], sorted({d for d, _, _ in meetings[i]["valid_slots"]}))
+                for i in sec["meeting_indices"]
+            ]
+            # Each partial is (loads, days already used by this section)
+            partial = {(loads, 0) for loads in states}
+            for length, days in blocks:
+                partial = {
+                    (loads[:d] + (loads[d] + length,) + loads[d + 1:], used | (1 << d))
+                    for loads, used in partial
+                    for d in days
+                    if not (used >> d) & 1 and loads[d] + length <= cap[d]
+                }
+            states = {loads for loads, _ in partial}
+            if not states or len(states) > max_states:
+                states = None
+                break
+        bounds[tid] = min(max(l) - min(l) for l in states) if states else 0
+    return bounds
+
+
+# Soft cost of one group-day for every 8-bit occupancy mask (S1 gaps x10 + S3 over-7 x25)
+GROUP_DAY_COST = [
+    ScheduleState._mask_gaps(m) * 10 + (25 if m.bit_count() > 7 else 0) for m in range(256)
+]
+POPCOUNT = [m.bit_count() for m in range(256)]
+
+
+def anneal_soft_cost(state, rng, max_iters, deadline, lower_bound):
+    """
+    Simulated annealing over complete, violation-free schedules (H1-H12 hold after every move).
+    Moves: relocate one meeting, or swap two meetings sharing a teacher or group.
+    Occupancy lives in flat int bitmask lists indexed by resource * num_days + day, which keeps a
+    move at ~2us in CPython. Returns (best_state, iterations_used).
+    """
     prob = state.prob
     meetings = prob["meetings"]
     n = len(meetings)
-    if n == 0:
-        return
+    cost = state.total_soft_cost()
+    if n == 0 or max_iters <= 0 or cost <= lower_bound:
+        return state, 0
 
-    # 3 fast steepest-descent passes (takes ~30-90ms even on large!)
-    for _ in range(3):
-        if time.monotonic() >= deadline:
-            break
-        improved = False
-        order = list(range(n))
-        rng.shuffle(order)
-        for idx in order:
-            if time.monotonic() >= deadline:
+    nd = prob["num_days"]
+    room_ids = list(prob["rooms"])
+    t_base = {t: i * nd for i, t in enumerate(prob["teachers"])}
+    g_base = {g: i * nd for i, g in enumerate(prob["groups"])}
+    r_base = {r: i * nd for i, r in enumerate(room_ids)}
+    s_base = {}
+    for m in meetings:
+        for st in m["students"]:
+            s_base.setdefault(st, len(s_base) * nd)
+
+    t_occ = [0] * (len(t_base) * nd)
+    g_occ = [0] * (len(g_base) * nd)
+    r_occ = [0] * (len(r_base) * nd)
+    s_occ = [0] * (len(s_base) * nd)
+
+    m_teacher = [t_base[m["teacher_id"]] for m in meetings]
+    m_groups = [[g_base[g] for g in m["groups"]] for m in meetings]
+    m_students = [[s_base[st] for st in m["students"]] for m in meetings]
+    m_rooms = [[r_base[r] for r in m["eligible_rooms"]] for m in meetings]
+    m_slots = [[(d, mask) for d, _, mask in m["valid_slots"]] for m in meetings]
+    m_slot_set = [set(slots) for slots in m_slots]
+    m_siblings = [m["sibling_indices"] for m in meetings]
+    m_max_day = [prob["teachers"][m["teacher_id"]]["max_day"] for m in meetings]
+
+    members = defaultdict(list)
+    for i, m in enumerate(meetings):
+        members[("t", m["teacher_id"])].append(i)
+        for g in m["groups"]:
+            members[("g", g)].append(i)
+    m_peers = []
+    for i, m in enumerate(meetings):
+        peers = set(members[("t", m["teacher_id"])])
+        for g in m["groups"]:
+            peers.update(members[("g", g)])
+        peers.discard(i)
+        m_peers.append(sorted(peers))
+
+    def toggle(i, d, mask, room):
+        """Place or remove meeting i (XOR is its own inverse)."""
+        t_occ[m_teacher[i] + d] ^= mask
+        r_occ[room + d] ^= mask
+        for g in m_groups[i]:
+            g_occ[g + d] ^= mask
+        for st in m_students[i]:
+            s_occ[st + d] ^= mask
+
+    def find_room(i, d, mask):
+        """Free room for unplaced meeting i at this slot, or -1 if any hard constraint fails."""
+        cur = t_occ[m_teacher[i] + d]
+        if cur & mask or POPCOUNT[cur | mask] > m_max_day[i]:
+            return -1
+        for g in m_groups[i]:
+            if g_occ[g + d] & mask:
+                return -1
+        for j in m_siblings[i]:
+            if assign[j] is not None and assign[j][0] == d:
+                return -1
+        for st in m_students[i]:
+            if s_occ[st + d] & mask:
+                return -1
+        for room in m_rooms[i]:
+            if not r_occ[room + d] & mask:
+                return room
+        return -1
+
+    def spread_cost(tb):
+        loads = [POPCOUNT[v] for v in t_occ[tb:tb + nd]]
+        return 2 * (max(loads) - min(loads))
+
+    assign = [None] * n
+    for i, (d, _, mask, rid) in enumerate(state.assignment):
+        assign[i] = (d, mask, r_base[rid])
+        toggle(i, d, mask, r_base[rid])
+
+    best_cost = cost
+    best_assign = assign[:]
+    rnd = rng.random
+    exp = math.exp
+    temp = SA_T_START
+    t_ratio = SA_T_END / SA_T_START
+    cooling = t_ratio ** (1.0 / max_iters)
+    iters = 0
+    start = time.monotonic()
+    window = max(1e-3, deadline - start)
+
+    while iters < max_iters:
+        iters += 1
+        if not iters & 1023:
+            elapsed = (time.monotonic() - start) / window
+            if elapsed >= 1.0:
                 break
-            m = meetings[idx]
-            cur = state.assignment[idx]
-            if cur is None or state.local_cost_for_meeting(m) == 0:
+            if elapsed > 0.25 and elapsed > iters / max_iters:
+                # Host is slower than assumed: cool by the clock so the run still ends cold. Not
+                # before 25%, because a throttled container stalls in bursts and a single early
+                # stall must not change the result.
+                temp = min(temp, SA_T_START * t_ratio ** elapsed)
+        temp *= cooling
+        i = int(rnd() * n)
+        d0, k0, r0 = assign[i]
+
+        if rnd() >= SA_SWAP_PROB:
+            # --- Relocate meeting i. Inlined and ordered cheapest-check-first: this is the hot path.
+            slots = m_slots[i]
+            d, k = slots[int(rnd() * len(slots))]
+            same_day = d == d0
+            if same_day and k == k0:
                 continue
-            old_local = state.local_cost_for_meeting(m)
-            state.remove(idx)
-            best_move = cur
-            best_delta = 0
-            for d_idx, sp, mask in m["valid_slots"]:
-                if d_idx == cur[0] and sp == cur[1]:
-                    continue
-                if not state.can_place_slot(m, d_idx, mask):
-                    continue
-                rid = state.find_free_room(m, d_idx, mask, prefer_best_fit=True)
-                if rid is None:
-                    continue
-                state.place(idx, d_idx, sp, mask, rid)
-                delta = state.local_cost_for_meeting(m) - old_local
-                state.remove(idx)
-                if delta < best_delta:
-                    best_delta = delta
-                    best_move = (d_idx, sp, mask, rid)
-            state.place(idx, *best_move)
-            if best_delta < 0:
-                improved = True
-        if not improved:
-            break
+            keep = ~k0 if same_day else -1  # ignore meeting i's own bits
+            tb = m_teacher[i]
+            cur = t_occ[tb + d]
+            if cur & keep & k:
+                continue
+            if not same_day and POPCOUNT[cur | k] > m_max_day[i]:
+                continue
+            groups = m_groups[i]
+            blocked = False
+            for g in groups:
+                if g_occ[g + d] & keep & k:
+                    blocked = True
+                    break
+            if blocked:
+                continue
+            for j in m_siblings[i]:
+                if assign[j][0] == d:
+                    blocked = True
+                    break
+            if blocked:
+                continue
+            for st in m_students[i]:
+                if s_occ[st + d] & keep & k:
+                    blocked = True
+                    break
+            if blocked:
+                continue
+
+            delta = 0
+            if same_day:
+                for g in groups:
+                    old = g_occ[g + d]
+                    delta += GROUP_DAY_COST[(old ^ k0) | k] - GROUP_DAY_COST[old]
+            else:
+                for g in groups:
+                    src = g_occ[g + d0]
+                    dst = g_occ[g + d]
+                    delta += (GROUP_DAY_COST[src ^ k0] - GROUP_DAY_COST[src]
+                              + GROUP_DAY_COST[dst | k] - GROUP_DAY_COST[dst])
+                loads = [POPCOUNT[v] for v in t_occ[tb:tb + nd]]
+                old_spread = max(loads) - min(loads)
+                length = POPCOUNT[k]
+                loads[d0] -= length
+                loads[d] += length
+                delta += 2 * (max(loads) - min(loads) - old_spread)
+            if delta > 0 and rnd() >= exp(-delta / temp):
+                continue
+
+            room = -1
+            for r in m_rooms[i]:
+                if not r_occ[r + d] & (keep if r == r0 else -1) & k:
+                    room = r
+                    break
+            if room < 0:
+                continue
+            toggle(i, d0, k0, r0)
+            toggle(i, d, k, room)
+            assign[i] = (d, k, room)
+        else:
+            # --- Swap meetings i and j
+            peers = m_peers[i]
+            if not peers:
+                continue
+            j = peers[int(rnd() * len(peers))]
+            d1, k1, r1 = assign[j]
+            if d0 == d1 and k0 == k1:
+                continue
+            len_i, len_j = POPCOUNT[k0], POPCOUNT[k1]
+            lo_i, lo_j = k0 & -k0, k1 & -k1
+            block_i, block_j = (1 << len_i) - 1, (1 << len_j) - 1
+            new_i, new_j = (d1, block_i * lo_j), (d0, block_j * lo_i)
+            if d0 == d1 and new_i[1] & new_j[1]:
+                # Same day, different lengths: reorder the two blocks inside their joint span
+                if lo_i < lo_j:
+                    new_i = (d0, block_i * (lo_i << len_j))
+                else:
+                    new_j = (d0, block_j * (lo_j << len_i))
+            if new_i not in m_slot_set[i] or new_j not in m_slot_set[j]:
+                continue
+
+            touched_g = {*m_groups[i], *m_groups[j]}
+            touched_t = {m_teacher[i], m_teacher[j]}
+            touched_d = {d0, d1}
+            before = sum(GROUP_DAY_COST[g_occ[g + d]] for g in touched_g for d in touched_d)
+            before += sum(spread_cost(tb) for tb in touched_t)
+
+            toggle(i, d0, k0, r0)
+            toggle(j, d1, k1, r1)
+            assign[i] = assign[j] = None
+            accepted = False
+            room_i = find_room(i, *new_i)
+            if room_i >= 0:
+                toggle(i, *new_i, room_i)
+                assign[i] = (*new_i, room_i)
+                room_j = find_room(j, *new_j)
+                if room_j >= 0:
+                    toggle(j, *new_j, room_j)
+                    delta = sum(GROUP_DAY_COST[g_occ[g + d]] for g in touched_g for d in touched_d)
+                    delta += sum(spread_cost(tb) for tb in touched_t) - before
+                    accepted = delta <= 0 or rnd() < exp(-delta / temp)
+                    if accepted:
+                        assign[j] = (*new_j, room_j)
+                    else:
+                        toggle(j, *new_j, room_j)
+                if not accepted:
+                    toggle(i, *new_i, room_i)
+            if not accepted:
+                toggle(i, d0, k0, r0)
+                toggle(j, d1, k1, r1)
+                assign[i] = (d0, k0, r0)
+                assign[j] = (d1, k1, r1)
+                continue
+
+        cost += delta
+        if cost < best_cost:
+            best_cost = cost
+            best_assign = assign[:]
+            if best_cost <= lower_bound:
+                break
+
+    best = ScheduleState(prob)
+    for i, (d, mask, room) in enumerate(best_assign):
+        best.place(i, d, (mask & -mask).bit_length(), mask, room_ids[room // nd])
+    return best, iters
 
 
-def solve_with_ortools_cpsat(prob, seed, time_limit_sec, warm_state=None, optimize_soft=True, det_time_limit=None):
+def _stop_at_bound(lower_bound):
+    """Solution callback that ends the search once the proven lower bound is reached."""
+    class StopAtBound(cp_model.CpSolverSolutionCallback):
+        def on_solution_callback(self):
+            if self.ObjectiveValue() <= lower_bound:
+                self.StopSearch()
+
+    return StopAtBound()
+
+
+def solve_with_ortools_cpsat(prob, seed, deadline, warm_state=None, optimize_soft=True,
+                             det_time_limit=None, spread_lb=None):
     """
-    Real Google OR-Tools CP-SAT Model (H1-H12 + exact S1/S2/S3 objective + AddHint warm-start).
-    Single-vCPU tuned (num_search_workers=1) + max_deterministic_time for 100% deterministic runs.
+    Google OR-Tools CP-SAT model (H1-H12, plus the exact S1/S2/S3 objective when optimize_soft).
+    Single worker + max_deterministic_time keeps runs reproducible. When warm_state is given, every
+    variable is hinted (not only the decisions), so CP-SAT starts from that schedule immediately
+    instead of having to rediscover the auxiliary values.
     """
     if not ensure_ortools():
-        return None, {"error": "ortools not installed"}
+        return None, {"cpSatStatus": "UNAVAILABLE", "error": "ortools not installed"}
 
     t0 = time.monotonic()
     model = cp_model.CpModel()
     meetings = prob["meetings"]
     num_days = prob["num_days"]
-    n = len(meetings)
+    spread_lb = spread_lb or {}
+    hinted = warm_state is not None
 
-    # 1. Decision variables: x[(m_idx, k)] = 1 iff meeting m uses valid_slots[k]
-    x = {}
-    slot_lookup = {}  # (m_idx, d_idx, sp) -> k
+    def hint(var, value):
+        if hinted:
+            model.AddHint(var, int(value))
+
+    # 1. Decision variables: x[m_idx][k] = 1 iff meeting m uses valid_slots[k]
+    x = []
     for idx, m in enumerate(meetings):
-        m_vars = []
-        for k, (d_idx, sp, mask) in enumerate(m["valid_slots"]):
-            v = model.NewBoolVar(f"x_{idx}_{k}")
-            x[(idx, k)] = v
-            slot_lookup[(idx, d_idx, sp)] = k
-            m_vars.append(v)
-        # H12 + H7/H8/H9 (all valid_slots already respect H7/H8/H9)
-        model.AddExactlyOne(m_vars)
+        row = [model.NewBoolVar("") for _ in m["valid_slots"]]
+        x.append(row)
+        # H12 + H7/H8/H9 (valid_slots already respects H7/H8/H9)
+        model.AddExactlyOne(row)
+        if hinted:
+            a = warm_state.assignment[idx]
+            for v, (d_idx, sp, _) in zip(row, m["valid_slots"]):
+                hint(v, d_idx == a[0] and sp == a[1])
 
     # 2. Index variables by resource/day/period for O(1) constraint assembly
-    teacher_dp = defaultdict(list)       # (tid, d_idx, p) -> [x]
+    teacher_dp = defaultdict(list)         # (tid, d_idx, p) -> [x]
     teacher_day_terms = defaultdict(list)  # (tid, d_idx) -> [(length, x)]
-    group_dp = defaultdict(list)         # (gid, d_idx, p) -> [x]
-    student_dp = defaultdict(list)       # (stid, d_idx, p) -> [x]
-    room_rt_dp = defaultdict(list)       # (rt, d_idx, p) -> [(total_students, x)]
-    sec_day_vars = defaultdict(list)     # (sec_id, d_idx) -> [x]
+    group_dp = defaultdict(list)           # (gid, d_idx, p) -> [x]
+    student_dp = defaultdict(list)         # (stid, d_idx, p) -> [x]
+    room_rt_dp = defaultdict(list)         # (rt, d_idx, p) -> [(total_students, x)]
+    sec_day_vars = defaultdict(list)       # (sec_id, d_idx) -> [x]
 
     for idx, m in enumerate(meetings):
         tid = m["teacher_id"]
         length = m["length"]
-        rt = m["req_rt"]
-        stu_cnt = m["total_students"]
-        sec_id = m["section_id"]
-        for k, (d_idx, sp, mask) in enumerate(m["valid_slots"]):
-            v = x[(idx, k)]
+        for v, (d_idx, sp, _) in zip(x[idx], m["valid_slots"]):
             teacher_day_terms[(tid, d_idx)].append((length, v))
             if m["sibling_indices"]:
-                sec_day_vars[(sec_id, d_idx)].append(v)
+                sec_day_vars[(m["section_id"], d_idx)].append(v)
             for p in range(sp, sp + length):
                 teacher_dp[(tid, d_idx, p)].append(v)
                 for g in m["groups"]:
                     group_dp[(g, d_idx, p)].append(v)
                 for st in m["students"]:
                     student_dp[(st, d_idx, p)].append(v)
-                room_rt_dp[(rt, d_idx, p)].append((stu_cnt, v))
+                room_rt_dp[(m["req_rt"], d_idx, p)].append((m["total_students"], v))
 
-    # H1: Teacher no double-booking
-    for vars_list in teacher_dp.values():
-        if len(vars_list) > 1:
-            model.Add(sum(vars_list) <= 1)
+    # H1 teacher, H3 group, H4 extra-enrolled student, H10 distinct days
+    for index in (teacher_dp, group_dp, student_dp, sec_day_vars):
+        for vars_list in index.values():
+            if len(vars_list) > 1:
+                model.AddAtMostOne(vars_list)
 
-    # H3: Group no double-booking
-    for vars_list in group_dp.values():
-        if len(vars_list) > 1:
-            model.Add(sum(vars_list) <= 1)
-
-    # H4: Extra-enrolled student no double-booking
-    for vars_list in student_dp.values():
-        if len(vars_list) > 1:
-            model.Add(sum(vars_list) <= 1)
-
-    # H10: Multi-meeting sections must be on distinct days
-    for vars_list in sec_day_vars.values():
-        if len(vars_list) > 1:
-            model.Add(sum(vars_list) <= 1)
-
-    # H11: Teacher max_periods_per_day (max_week already checked in precheck since total assigned is fixed)
+    # H11: teacher max_periods_per_day (max_week is fixed by the data and checked in precheck)
     teacher_day_load = {}
-    for tid, t_info in prob["teachers"].items():
-        max_day = t_info["max_day"]
-        for d_idx in range(num_days):
-            terms = teacher_day_terms.get((tid, d_idx), [])
-            if not terms:
-                teacher_day_load[(tid, d_idx)] = 0
-                continue
-            load_expr = sum(w * v for w, v in terms)
+    for (tid, d_idx), terms in teacher_day_terms.items():
+        max_day = prob["teachers"][tid]["max_day"]
+        load_expr = sum(w * v for w, v in terms)
+        if optimize_soft:
+            lv = model.NewIntVar(0, max_day, "")
+            model.Add(lv == load_expr)
+            teacher_day_load[(tid, d_idx)] = lv
+            if hinted:
+                hint(lv, warm_state.t_occ[tid][d_idx].bit_count())
+        else:
             model.Add(load_expr <= max_day)
-            if optimize_soft:
-                lv = model.NewIntVar(0, max_day, f"tl_{tid}_{d_idx}")
-                model.Add(lv == load_expr)
-                teacher_day_load[(tid, d_idx)] = lv
 
-    # H2 + H5 + H6: Exact Hall-condition room capacity cuts per (room_type, day, period)
+    # H2 + H5 + H6: Hall-condition room capacity cuts per (room_type, day, period)
     for (rt, d_idx, p), items in room_rt_dp.items():
         rt_rooms = prob["rooms_by_type"].get(rt, [])
         total_rooms = len(rt_rooms)
@@ -880,129 +1189,114 @@ def solve_with_ortools_cpsat(prob, seed, time_limit_sec, warm_state=None, optimi
             model.Add(sum(v for _, v in items) <= total_rooms)
         # Capacity-tier cuts: for every distinct section demand threshold > smallest room
         min_cap = rt_rooms[0]["capacity"] if rt_rooms else 0
-        thresholds = sorted({stu for stu, _ in items if stu > min_cap})
-        for thr in thresholds:
+        for thr in sorted({stu for stu, _ in items if stu > min_cap}):
             avail_big = sum(1 for rm in rt_rooms if rm["capacity"] >= thr)
             heavy = [v for stu, v in items if stu >= thr]
             if len(heavy) > avail_big:
                 model.Add(sum(heavy) <= avail_big)
 
-    # 3. Exact Soft Quality Objective (S1 gaps x10 + S2 teacher spread x2 + S3 over7 x25)
-    obj_terms = []
+    # 3. Exact soft objective (S1 gaps x10 + S2 teacher spread x2 + S3 over7 x25)
     if optimize_soft:
-        # S1 & S3 per (group, day)
+        obj_terms = []
         for g in prob["groups"]:
             for d_idx in range(num_days):
+                mask = warm_state.g_occ[g][d_idx] if hinted else 0
                 occ = {}
                 for p in range(1, 9):
-                    vs = group_dp.get((g, d_idx, p), [])
-                    if not vs:
-                        occ[p] = 0
-                    elif len(vs) == 1:
-                        occ[p] = vs[0]
-                    else:
-                        bv = model.NewBoolVar(f"go_{g}_{d_idx}_{p}")
-                        model.Add(bv == sum(vs))
-                        occ[p] = bv
-
-                # Check if group can have any class on this day (avoid IntVar == 0 trap: check isinstance!)
-                active_occ = [occ[p] for p in range(1, 9) if not isinstance(occ[p], int)]
-                if not active_occ:
+                    vs = group_dp.get((g, d_idx, p))
+                    if vs:
+                        occ[p] = model.NewBoolVar("")
+                        model.AddExactlyOne(vs + [occ[p].Not()])
+                        hint(occ[p], mask >> (p - 1) & 1)
+                if not occ:
                     continue
 
-                day_count = model.NewIntVar(0, 8, f"gc_{g}_{d_idx}")
-                model.Add(day_count == sum(active_occ))
+                # S3: all 8 periods occupied
+                if len(occ) == 8:
+                    over7 = model.NewBoolVar("")
+                    model.AddBoolOr([o.Not() for o in occ.values()] + [over7])
+                    hint(over7, mask == 0xFF)
+                    obj_terms.append(25 * over7)
 
-                # S3: over7 indicator (1 iff day_count >= 8)
-                over7 = model.NewBoolVar(f"o7_{g}_{d_idx}")
-                model.Add(over7 >= day_count - 7)
-                obj_terms.append(25 * over7)
+                # S1: period p is an idle gap if it is free with a class both before and after it.
+                # Pure clauses over monotone chains, which a single worker propagates well.
+                before, after = {}, {}
+                for p in range(2, 8):
+                    before[p] = model.NewBoolVar("")
+                    hint(before[p], mask & ((1 << (p - 1)) - 1) != 0)
+                    after[p] = model.NewBoolVar("")
+                    hint(after[p], mask >> p != 0)
+                for p in range(2, 8):
+                    if p - 1 in occ:
+                        model.AddImplication(occ[p - 1], before[p])
+                    if p > 2:
+                        model.AddImplication(before[p - 1], before[p])
+                    if p + 1 in occ:
+                        model.AddImplication(occ[p + 1], after[p])
+                    if p < 7:
+                        model.AddImplication(after[p + 1], after[p])
+                    idle = model.NewBoolVar("")
+                    clause = [before[p].Not(), after[p].Not(), idle]
+                    if p in occ:
+                        clause.append(occ[p])
+                    model.AddBoolOr(clause)
+                    hint(idle, mask & ((1 << (p - 1)) - 1) and mask >> p and not mask >> (p - 1) & 1)
+                    obj_terms.append(10 * idle)
 
-                # S1: exact mid-day idle gaps = (last_p - first_p + 1) - day_count when active
-                active_day = model.NewBoolVar(f"ad_{g}_{d_idx}")
-                model.Add(day_count >= active_day)
-                model.Add(day_count <= 8 * active_day)
-
-                first_p = model.NewIntVar(1, 8, f"fp_{g}_{d_idx}")
-                last_p = model.NewIntVar(1, 8, f"lp_{g}_{d_idx}")
-                for p in range(1, 9):
-                    o = occ[p]
-                    if isinstance(o, int):
-                        continue
-                    # If period p is occupied (o == 1): first_p <= p and last_p >= p
-                    model.Add(first_p <= p + 8 * (1 - o))
-                    model.Add(last_p >= p * o)
-
-                gaps = model.NewIntVar(0, 6, f"gap_{g}_{d_idx}")
-                model.Add(gaps >= last_p - first_p + 1 - day_count - 8 * (1 - active_day))
-                obj_terms.append(10 * gaps)
-
-        # S2: teacher daily spread (max - min across 5 days)
-        t_has_any = {m["teacher_id"] for m in meetings}
-        for tid in sorted(t_has_any):
+        # S2: teacher daily spread, tightened with the proven per-teacher lower bound
+        for tid in sorted({m["teacher_id"] for m in meetings}):
             max_day = prob["teachers"][tid]["max_day"]
-            t_max = model.NewIntVar(0, max_day, f"tmax_{tid}")
-            t_min = model.NewIntVar(0, max_day, f"tmin_{tid}")
-            for d_idx in range(num_days):
-                lv = teacher_day_load[(tid, d_idx)]
+            loads = [teacher_day_load.get((tid, d_idx), 0) for d_idx in range(num_days)]
+            t_max = model.NewIntVar(0, max_day, "")
+            t_min = model.NewIntVar(0, max_day, "")
+            for lv in loads:
                 model.Add(t_max >= lv)
                 model.Add(t_min <= lv)
+            model.Add(t_max - t_min >= spread_lb.get(tid, 0))
+            if hinted:
+                vals = [occ_mask.bit_count() for occ_mask in warm_state.t_occ[tid]]
+                hint(t_max, max(vals))
+                hint(t_min, min(vals))
             obj_terms.append(2 * (t_max - t_min))
 
         if obj_terms:
             model.Minimize(sum(obj_terms))
 
-    # 4. Inject Warm-Start Hint via model.AddHint() when provided (Agentic CP-SAT!)
-    if warm_state is not None:
-        for idx, a in enumerate(warm_state.assignment):
-            if a is None:
-                continue
-            d_idx, sp, _, _ = a
-            chosen_k = slot_lookup.get((idx, d_idx, sp))
-            if chosen_k is not None:
-                for k in range(len(meetings[idx]["valid_slots"])):
-                    model.AddHint(x[(idx, k)], 1 if k == chosen_k else 0)
-
-    # 5. Single-vCPU Cloud-Safe & 100% Deterministic Solver Parameters (Render 0.1 vCPU playbook!)
+    # 4. Single-worker, reproducible search
     solver = cp_model.CpSolver()
     solver.parameters.num_search_workers = 1
     solver.parameters.random_seed = int(seed)
-    solver.parameters.max_time_in_seconds = max(0.5, float(time_limit_sec))
+    solver.parameters.max_time_in_seconds = max(0.5, deadline - time.monotonic())
+    solver.parameters.linearization_level = 0
     if det_time_limit is not None:
         solver.parameters.max_deterministic_time = float(det_time_limit)
     if not optimize_soft:
-        solver.parameters.linearization_level = 0
         solver.parameters.cp_model_probing_level = 0
         solver.parameters.symmetry_level = 0
-    else:
-        solver.parameters.linearization_level = 0
+    elif hinted:
+        # One worker never leaves the hinted schedule with the default tree search. Large
+        # neighbourhood search re-optimises small parts of it and does find improvements.
+        solver.parameters.interleave_search = True
+        solver.parameters.use_lns_only = True
 
-    status_code = solver.Solve(model)
-    status_name = solver.StatusName(status_code)
-    elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
-
+    status_code = solver.Solve(model, _stop_at_bound(2 * sum(spread_lb.values())) if optimize_soft else None)
+    solved = status_code in (cp_model.OPTIMAL, cp_model.FEASIBLE)
     meta = {
-        "cpSatStatus": status_name,
+        "cpSatStatus": solver.StatusName(status_code),
         "ortoolsVersion": ORTOOLS_VERSION,
-        "elapsedMs": elapsed_ms,
-        "objectiveValue": solver.ObjectiveValue() if status_code in (cp_model.OPTIMAL, cp_model.FEASIBLE) and optimize_soft else None,
-        "bestBound": solver.BestObjectiveBound() if status_code in (cp_model.OPTIMAL, cp_model.FEASIBLE) and optimize_soft else None,
+        "elapsedMs": round((time.monotonic() - t0) * 1000, 1),
+        "objectiveValue": solver.ObjectiveValue() if solved and optimize_soft else None,
+        "bestBound": solver.BestObjectiveBound() if solved and optimize_soft else None,
         "numConflicts": solver.NumConflicts(),
         "numBranches": solver.NumBranches(),
     }
-
-    if status_code not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+    if not solved:
         return None, meta
 
-    slot_choice = [None] * n
-    for idx, m in enumerate(meetings):
-        for k, slot_tuple in enumerate(m["valid_slots"]):
-            if solver.Value(x[(idx, k)]) == 1:
-                slot_choice[idx] = slot_tuple
-                break
-
-    state = assign_rooms_exact_from_slots(prob, slot_choice)
-    return state, meta
+    slot_choice = []
+    for row, m in zip(x, meetings):
+        slot_choice.append(next(slot for v, slot in zip(row, m["valid_slots"]) if solver.BooleanValue(v)))
+    return assign_rooms_exact_from_slots(prob, slot_choice), meta
 
 
 def main():
@@ -1110,8 +1404,9 @@ def main():
 
     # Strategy: cpsat (Pure Google OR-Tools CP-SAT feasibility, no warm-start, no soft objective)
     if strategy == "cpsat":
+        ensure_ortools()
         emit_progress("cpsat", 40, f"Running pure OR-Tools CP-SAT v{ORTOOLS_VERSION} (feasibility)")
-        state, meta = solve_with_ortools_cpsat(prob, seed, max(1.0, deadline - time.monotonic()), warm_state=None, optimize_soft=False)
+        state, meta = solve_with_ortools_cpsat(prob, seed, deadline, optimize_soft=False)
         agent_trace.append({
             "agent": "PureCPSATAgent",
             "status": str(meta.get("cpSatStatus", "UNKNOWN")).lower(),
@@ -1134,97 +1429,136 @@ def main():
         return
 
     # =========================================================================
-    # Default Strategy: agentic (Hybrid Agentic CP-SAT!)
-    #   Stage 2: WarmStartHintAgent (fast 0-violation Bitmask CSP + pre-polish)
-    #   Stage 3: CPSATOptimizerAgent (Google OR-Tools CP-SAT + AddHint + exact S1/S2/S3)
+    # Default Strategy: agentic (Hybrid Agentic CP-SAT). See the module docstring for the stages.
     # =========================================================================
-    emit_progress("warmstart", 30, "Stage 2: Generating 0-violation warm-start hint via Bitmask CSP")
-    t_ws = time.monotonic()
-    ws_deadline = t0 + min(2.0, time_limit * 0.35)
-    warm_state, unplaced = solve_csp_feasible(prob, rng, ws_deadline, prefer_compact=True)
-    if not unplaced:
-        polish_warm_start(warm_state, rng, min(ws_deadline, time.monotonic() + 0.35))
-    else:
-        warm_state = None
-    ws_ms = round((time.monotonic() - t_ws) * 1000, 1)
-    ws_cost = warm_state.total_soft_cost() if warm_state else None
-    agent_trace.append({
-        "agent": "WarmStartHintAgent",
-        "status": "feasible" if warm_state is not None else "skipped",
-        "durationMs": ws_ms,
-        "details": f"Generated 0-violation AddHint warm-start (softCost={ws_cost})" if warm_state else "Delegating directly to CP-SAT",
-    })
+    quota = detect_cpu_quota()
+    cpu_budget = quota * time_limit
+    can_afford_fallback = cpu_budget * 0.5 >= CPSAT_MIN_FALLBACK_CPU_SEC
 
-    # Stage 3: Google OR-Tools CP-SAT Exact Optimizer with AddHint
-    ensure_ortools()
-    emit_progress("cpsat_optimize", 65, f"Stage 3: Running OR-Tools CP-SAT v{ORTOOLS_VERSION} (AddHint + S1/S2/S3)")
-    remaining_budget = max(0.8, deadline - time.monotonic())
-    cp_budget = min(remaining_budget, 3.0 if len(prob["meetings"]) < 250 else 4.5)
-    det_budget = 0.8 if len(prob["meetings"]) < 100 else (1.2 if len(prob["meetings"]) < 250 else 2.0)
-    cp_state, cp_meta = solve_with_ortools_cpsat(
-        prob,
-        seed=seed,
-        time_limit_sec=cp_budget,
-        warm_state=warm_state,
-        optimize_soft=True,
-        det_time_limit=det_budget,
-    )
-
-    final_state = warm_state
-    final_status = "FEASIBLE"
-    cp_cost = cp_state.total_soft_cost() if cp_state is not None else None
-
-    if cp_state is not None:
-        if warm_state is None or cp_cost <= ws_cost:
-            final_state = cp_state
-            final_status = "OPTIMAL" if cp_meta.get("cpSatStatus") == "OPTIMAL" else "FEASIBLE"
-        else:
-            # Keep warm_state if it had strictly lower cost than time-bounded CP-SAT
-            final_state = warm_state
-            final_status = "FEASIBLE"
-
-    agent_trace.append({
-        "agent": "CPSATOptimizerAgent",
-        "status": str(cp_meta.get("cpSatStatus", "UNKNOWN")).lower(),
-        "durationMs": cp_meta.get("elapsedMs", 0),
-        "details": (
-            f"OR-Tools CP-SAT {ORTOOLS_VERSION} ({cp_meta.get('cpSatStatus')}), "
-            f"softCost {ws_cost} -> {cp_cost} (bound={cp_meta.get('bestBound')}, conflicts={cp_meta.get('numConflicts')})"
-        ),
-    })
-
-    if final_state is None:
-        emit_progress("done", 100, "Solver did not find a feasible solution within time limit")
+    def finish(status, state, diagnostics=()):
         sys.stdout.write(json.dumps({
-            "status": "UNKNOWN",
+            "status": status,
             "strategy": strategy,
             "seed": seed,
             "ortoolsVersion": ORTOOLS_VERSION,
             "solveTimeMs": round((time.monotonic() - t0) * 1000, 1),
-            "entries": [],
-            "unplacedCount": len(prob["meetings"]),
+            "entries": state.to_entries() if state else [],
+            "unplacedCount": 0 if state else len(prob["meetings"]),
             "agentTrace": agent_trace,
-            "diagnostics": [{
-                "rule": "H12",
-                "why": f"CP-SAT could not find a complete solution within {time_limit}s.",
-                "where": "solver",
-                "howToFix": "Increase timeLimitSec or relax tight teacher/room constraints.",
-            }],
+            "diagnostics": list(diagnostics),
         }, ensure_ascii=False))
+
+    # Stage 2: 0-violation starting schedule. Normally takes milliseconds; the deadline only matters
+    # for very tight datasets, where CP-SAT takes over if the budget allows it.
+    emit_progress("warmstart", 20, "Stage 2: Building a 0-violation schedule via Bitmask CSP")
+    t_stage = time.monotonic()
+    csp_limit = min(2.0 / quota, time_limit * 0.5) if can_afford_fallback else time_limit * 0.9
+    state, unplaced = solve_csp_feasible(prob, rng, t0 + csp_limit, prefer_compact=True)
+    if unplaced:
+        state = None
+    agent_trace.append({
+        "agent": "WarmStartHintAgent",
+        "status": "feasible" if state else "incomplete",
+        "durationMs": round((time.monotonic() - t_stage) * 1000, 1),
+        "details": (
+            f"Generated 0-violation schedule (softCost={state.total_soft_cost()})" if state
+            else f"{len(unplaced)} meeting(s) could not be placed"
+        ),
+    })
+
+    if state is None and can_afford_fallback:
+        ensure_ortools()
+        emit_progress("cpsat_feasibility", 40, f"Stage 2b: OR-Tools CP-SAT v{ORTOOLS_VERSION} feasibility search")
+        state, meta = solve_with_ortools_cpsat(prob, seed, deadline, optimize_soft=False)
+        cp_status = meta["cpSatStatus"]
+        agent_trace.append({
+            "agent": "CPSATFeasibilityAgent",
+            "status": cp_status.lower(),
+            "durationMs": meta.get("elapsedMs", 0),
+            "details": f"OR-Tools CP-SAT {ORTOOLS_VERSION} ({cp_status}), conflicts={meta.get('numConflicts')}",
+        })
+        if cp_status == "INFEASIBLE":
+            emit_progress("done", 100, "CP-SAT proved that no valid schedule exists")
+            finish("INFEASIBLE", None, [{
+                "rule": "H1-H12",
+                "why": "CP-SAT proved that the hard constraints cannot all be satisfied together.",
+                "where": "dataset",
+                "howToFix": "Relax teacher_unavailability, add rooms or timeslots, or reassign sections.",
+            }])
+            return
+
+    if state is None:
+        emit_progress("done", 100, "Solver did not find a feasible solution within time limit")
+        finish("UNKNOWN", None, [{
+            "rule": "H12",
+            "why": f"No complete schedule found within {time_limit}s at {quota:g} vCPU.",
+            "where": "solver",
+            "howToFix": "Increase timeLimitSec or relax tight teacher/room constraints.",
+        }])
         return
 
-    emit_progress("done", 100, f"Agentic CP-SAT finished ({final_status}, 0 hard violations)")
-    sys.stdout.write(json.dumps({
-        "status": final_status,
-        "strategy": strategy,
-        "seed": seed,
-        "ortoolsVersion": ORTOOLS_VERSION,
-        "solveTimeMs": round((time.monotonic() - t0) * 1000, 1),
-        "entries": final_state.to_entries(),
-        "unplacedCount": 0,
-        "agentTrace": agent_trace,
-        "diagnostics": [],
-    }, ensure_ascii=False))
+    # Stage 3: simulated annealing, sized from the CPU budget rather than from the clock
+    spread_lb = teacher_spread_lower_bounds(prob)
+    lower_bound = 2 * sum(spread_lb.values())
+    start_cost = state.total_soft_cost()
+    max_iters = int(min(
+        max(SA_MIN_ITERS, SA_ITERS_PER_CPU_SEC * SA_BUDGET_SHARE * cpu_budget),
+        SA_MAX_ITERS_PER_MEETING * len(prob["meetings"]),
+    ))
+    emit_progress("anneal", 45, f"Stage 3: Annealing S1/S2/S3 (up to {max_iters} moves, {quota:g} vCPU)")
+    t_stage = time.monotonic()
+    state, iters = anneal_soft_cost(state, rng, max_iters, t0 + time_limit * 0.9, lower_bound)
+    cost = state.total_soft_cost()
+    agent_trace.append({
+        "agent": "AnnealingOptimizerAgent",
+        "status": "optimal" if cost <= lower_bound else "feasible",
+        "durationMs": round((time.monotonic() - t_stage) * 1000, 1),
+        "details": f"softCost {start_cost} -> {cost} (proven lower bound={lower_bound}, moves={iters}/{max_iters})",
+    })
+
+    # Stage 4: CP-SAT large neighbourhood search from the annealed schedule
+    cpu_left = cpu_budget - iters / SA_ITERS_PER_CPU_SEC
+    cpu_per_det = CPSAT_CPU_SEC_PER_DET_MEETING * len(prob["meetings"])
+    det_limit = min(CPSAT_MAX_DET, CPSAT_BUDGET_SHARE * (cpu_left - CPSAT_FIXED_CPU_SEC) / cpu_per_det)
+    skip_reason = None
+    if cost <= lower_bound:
+        skip_reason = "schedule already proven optimal"
+    elif det_limit < CPSAT_MIN_DET:
+        cpu_needed = CPSAT_FIXED_CPU_SEC + CPSAT_MIN_DET * cpu_per_det / CPSAT_BUDGET_SHARE
+        skip_reason = f"{cpu_left:.1f} CPU-seconds left at {quota:g} vCPU, needs about {cpu_needed:.1f}"
+    elif not ensure_ortools():
+        skip_reason = "ortools not installed"
+
+    if skip_reason:
+        agent_trace.append({
+            "agent": "CPSATOptimizerAgent",
+            "status": "skipped",
+            "durationMs": 0,
+            "details": f"Skipped: {skip_reason}",
+        })
+    else:
+        emit_progress("cpsat_optimize", 70, f"Stage 4: OR-Tools CP-SAT v{ORTOOLS_VERSION} neighbourhood search")
+        cp_state, meta = solve_with_ortools_cpsat(
+            prob,
+            seed,
+            deadline,
+            warm_state=state,
+            det_time_limit=det_limit,
+            spread_lb=spread_lb,
+        )
+        cp_cost = cp_state.total_soft_cost() if cp_state else None
+        agent_trace.append({
+            "agent": "CPSATOptimizerAgent",
+            "status": "optimal" if cp_cost is not None and cp_cost <= lower_bound else meta["cpSatStatus"].lower(),
+            "durationMs": meta.get("elapsedMs", 0),
+            "details": f"OR-Tools CP-SAT {ORTOOLS_VERSION}, softCost {cost} -> {cp_cost} (proven lower bound={lower_bound})",
+        })
+        if cp_cost is not None and cp_cost < cost:
+            state, cost = cp_state, cp_cost
+
+    status = "OPTIMAL" if cost <= lower_bound else "FEASIBLE"
+    emit_progress("done", 100, f"Agentic CP-SAT finished ({status}, 0 hard violations)")
+    finish(status, state)
 
 
 if __name__ == "__main__":

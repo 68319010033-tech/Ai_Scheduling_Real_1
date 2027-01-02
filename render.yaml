@@ -22,6 +22,10 @@ services:
         value: "604800"
       - key: MAX_CONCURRENT_JOBS
         value: "1"
+      # vCPU of the plan above; the solver sizes its work from this. Free = 0.1, Starter = 0.5,
+      # Standard and up = 1. Update it together with `plan`.
+      - key: SOLVER_CPU_QUOTA
+        value: "0.1"
       - key: CORS_ORIGIN
         sync: false
       - key: FIREBASE_DATABASE_URL

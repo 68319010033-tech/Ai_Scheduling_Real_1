@@ -6,15 +6,17 @@ import { AppError } from './errors.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const SOLVER_SCRIPT_PATH = path.resolve(__dirname, '../../worker/solver.py');
+// Added to timeLimitSec before the worker is killed. Interpreter start-up alone can take seconds at 0.1 vCPU.
+const WORKER_GRACE_SEC = 30;
 const LOCAL_VENV_PYTHON =
   process.platform === 'win32'
     ? path.resolve(__dirname, '../../.venv/Scripts/python.exe')
     : path.resolve(__dirname, '../../.venv/bin/python');
 
-let cachedPythonBin = null;
+const pythonBinCache = new Map(); // preferred -> resolved; probing blocks the event loop, so do it once
 
 export function resolvePythonBin(preferred = '') {
-  if (cachedPythonBin && !preferred) return cachedPythonBin;
+  if (pythonBinCache.has(preferred)) return pythonBinCache.get(preferred);
   const hasExplicitPath = preferred && (preferred.includes('/') || preferred.includes('\\'));
   const candidates = [
     hasExplicitPath ? preferred : null,
@@ -29,7 +31,7 @@ export function resolvePythonBin(preferred = '') {
     try {
       const probe = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
       if (probe.status === 0 && /Python\s+3\./i.test(`${probe.stdout}${probe.stderr}`)) {
-        if (!preferred) cachedPythonBin = bin;
+        pythonBinCache.set(preferred, bin);
         return bin;
       }
     } catch {
@@ -54,13 +56,18 @@ export function withWorkerMutex(fn) {
 export function runSolverWorker({ tables, options, config, onProgress, onSpawn }) {
   const pythonBin = resolvePythonBin(config?.pythonBin);
   const timeLimitSec = options?.timeLimitSec ?? 10;
-  const hardTimeoutMs = Math.max(8000, Math.round((timeLimitSec + 10) * 1000));
+  const hardTimeoutMs = Math.round((timeLimitSec + WORKER_GRACE_SEC) * 1000);
 
   return new Promise((resolve, reject) => {
     const child = spawn(pythonBin, [SOLVER_SCRIPT_PATH], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+      env: {
+        ...process.env,
+        ...(config?.solverCpuQuota ? { SOLVER_CPU_QUOTA: config.solverCpuQuota } : {}),
+        PYTHONIOENCODING: 'utf-8',
+        PYTHONUTF8: '1',
+      },
     });
 
     let settled = false;
