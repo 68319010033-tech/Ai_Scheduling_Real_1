@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import { loadConfig } from './config.js';
@@ -64,6 +66,32 @@ export function createApp(configOverrides = {}) {
   app.use('/api/jobs', createJobsRouter({ store, config, jobQueue }));
   app.use('/api/schedules', createSchedulesRouter({ store, config }));
   app.use('/api/benchmarks', createBenchmarksRouter({ store, config }));
+
+  // Serve built Vue SPA when available (full-stack Docker / Render single-service deploy)
+  const staticDir = config.staticDir;
+  if (staticDir && !config.isTest) {
+    const indexHtmlPath = path.join(staticDir, 'index.html');
+    if (fs.existsSync(indexHtmlPath)) {
+      app.use(
+        express.static(staticDir, {
+          index: 'index.html',
+          setHeaders(res, filePath) {
+            if (filePath.endsWith('.html')) {
+              res.setHeader('Cache-Control', 'no-cache');
+            } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            }
+          },
+        }),
+      );
+      app.use((req, res, next) => {
+        if ((req.method === 'GET' || req.method === 'HEAD') && req.path !== '/api' && !req.path.startsWith('/api/')) {
+          return res.sendFile(indexHtmlPath);
+        }
+        return next();
+      });
+    }
+  }
 
   // 404 fallback
   app.use((req, _res, next) => {
